@@ -12,6 +12,9 @@ local sin, cos = math.sin, math.cos
 local pi, huge = math.pi, math.huge
 local TAU = 2 * pi
 
+-- Simulation step in seconds. Independent of how often cliamp calls render.
+local TICK = 0.025
+
 -- Colors -----------------------------------------------------------------
 
 local RESET = "\27[0m"
@@ -76,12 +79,12 @@ end
 
 -- The body of a jelly, in units of its bell radius. The bell is a dome
 -- around the y axis (y points down), from its apex at latitude 0 to its rim
--- at 1.
+-- at 1. A stroke squeezes it narrow and tall and curls the rim in.
 local ARC = 1.72 -- angle from the apex to the rim, a bit past the equator
 local HEIGHT = 0.8
+local SQUEEZE, STRETCH, CURL = 0.3, 0.22, 0.4
 local LAPPETS, LAPPET = 16, 0.035 -- scallops along the rim
 local WOBBLE = 0.03
-local SPIN = 0.1 -- rad/s around its axis
 
 -- x and y are in bell radii, size scales the whole jelly.
 local function new_jelly(seed, size)
@@ -91,6 +94,10 @@ local function new_jelly(seed, size)
 		x = 0,
 		y = 0,
 		spin = hash(seed, 1) * TAU,
+		stroke_at = -huge,
+		peak = 0, -- squeeze at the end of the contraction
+		from = 0, -- and at its start
+		c = 0, -- squeeze now, about 0..1
 	}
 end
 
@@ -101,14 +108,62 @@ end
 
 reset()
 
--- A point on the surface of the bell at latitude f and angle a, in bell
--- radii.
-local function bell_point(j, f, a)
-	local t = f * ARC
-	local r = sin(t)
-	a = a + j.spin
-	r = r * (1 + WOBBLE * f * sin(3 * a + 1.3 * s.time + j.seed) + LAPPET * f ^ 8 * cos(LAPPETS * a))
-	return r * cos(a), -HEIGHT * cos(t), r * sin(a)
+-- Swimming -------------------------------------------------------------
+
+-- stroke squeezes the bell, swim moves it by a tick.
+local stroke, swim, bell_point
+
+do
+	local CONTRACT, RELAX = 0.3, 0.8 -- s of a stroke
+	local OVERSHOOT = 0.12 -- how far the bell flares out while it relaxes
+	local SPIN = 0.1 -- rad/s around its axis
+
+	-- Squeeze of the bell at age s into a stroke.
+	local function squeeze(j, age)
+		if age < CONTRACT then
+			local u = age / CONTRACT
+			return j.from + (j.peak - j.from) * u * u * (3 - 2 * u)
+		end
+		local u = (age - CONTRACT) / RELAX
+		if u >= 1 then
+			return 0
+		end
+		return j.peak * (1 - u) * (1 - u) * (1 + 2 * u) - OVERSHOOT * j.peak * sin(pi * u)
+	end
+
+	-- A point on the surface of the bell at latitude f and angle a, in bell
+	-- radii.
+	function bell_point(j, f, a)
+		local c = j.c
+		local t = f * (ARC + CURL * c)
+		local r = (1 - SQUEEZE * c) * sin(t)
+		a = a + j.spin
+		r = r * (1 + WOBBLE * f * sin(3 * a + 1.3 * s.time + j.seed) + LAPPET * f ^ 8 * cos(LAPPETS * a))
+		return r * cos(a), -HEIGHT * (1 + STRETCH * c) * cos(t), r * sin(a)
+	end
+
+	function stroke(j, strength)
+		j.from = j.c
+		j.peak = max(j.c, strength)
+		j.stroke_at = s.time
+	end
+
+	function swim()
+		local j = s.jelly
+		j.c = squeeze(j, s.time - j.stroke_at)
+		j.spin = j.spin + SPIN * TICK
+	end
+end
+
+-- One tick of the simulation. A real jelly strokes about once a second.
+local STROKE_EVERY = 1.2
+
+local function step()
+	s.time = s.time + TICK
+	if s.time - s.jelly.stroke_at >= STROKE_EVERY then
+		stroke(s.jelly, 0.8)
+	end
+	swim()
 end
 
 -- Drawing ----------------------------------------------------------------
@@ -320,16 +375,17 @@ end
 
 local FRAME = 0.05 -- assumed time between two frames when the clock is no help
 local MAX_GAP = 0.25 -- a longer wait than this is a break, not a slow frame
+local MAX_STEPS = 4
 local DRAW_GAP = 0.04 -- s between two draws
 
-local last_at, last_frame
+local last_at, last_frame, backlog = nil, nil, 0
 local text, text_rows, text_cols -- the last frame drawn, and its size
 local dirty, drawn_at = true, 0
 
 function p:init()
 	reset()
 	text_rows, text_cols = nil, nil
-	last_at, last_frame, dirty = nil, nil, true
+	last_at, last_frame, backlog, dirty = nil, nil, 0, true
 end
 
 function p:render(_, frame, rows, cols)
@@ -347,9 +403,16 @@ function p:render(_, frame, rows, cols)
 			dt = FRAME
 		end
 		last_at, last_frame = now, frame
-		s.time = s.time + dt
-		s.jelly.spin = s.jelly.spin + SPIN * dt
-		dirty = true
+		backlog = backlog + dt
+		local steps = min(MAX_STEPS, floor((backlog + 1e-6) / TICK))
+		backlog = backlog - steps * TICK
+		if backlog > TICK then
+			backlog = 0
+		end
+		for _ = 1, steps do
+			step()
+		end
+		dirty = dirty or steps > 0
 	end
 
 	if rows ~= text_rows or cols ~= text_cols then
