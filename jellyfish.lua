@@ -8,7 +8,7 @@ local p = plugin.register({
 })
 
 local abs, floor, max, min = math.abs, math.floor, math.max, math.min
-local sin, cos = math.sin, math.cos
+local sin, cos, exp, sqrt = math.sin, math.cos, math.exp, math.sqrt
 local pi, huge = math.pi, math.huge
 local TAU = 2 * pi
 
@@ -19,11 +19,11 @@ local TICK = 0.025
 
 local RESET = "\27[0m"
 
--- A color is a ramp, a step along it and a level of light. A ramp runs
--- between two colors: that of the bell from its top to its rim. Levels 1 to 6
--- go from faint to full, LIT is lightened towards white. A cell keeps the
--- color of the brightest dot drawn into it.
-local BELL = 1
+-- A color is a ramp, a step along it and a level of light. The ramps run
+-- between two colors: the bell from its top to its rim, a tentacle from its
+-- root to its tip. Levels 1 to 6 go from faint to full, LIT is lightened
+-- towards white. A cell keeps the color of the brightest dot drawn into it.
+local BELL, CORE, ARM, TENTACLE = 1, 2, 3, 4
 local STEPS, LIT = 8, 7
 local RAMP = STEPS * LIT
 
@@ -38,11 +38,16 @@ do
 	local PALETTE = {
 		top = { 0x5a, 0xd8, 0xff },
 		rim = { 0x9a, 0x6b, 0xff },
+		core = { 0xff, 0x5f, 0xa8 },
+		tentacle = { 0xc4, 0xf4, 0xff },
 	}
 
 	-- Ends of each ramp.
 	local ENDS = {
 		[BELL] = { "top", "rim" },
+		[CORE] = { "core", "rim" },
+		[ARM] = { "core", "rim" },
+		[TENTACLE] = { "tentacle", "rim" },
 	}
 
 	local function fg(c, level)
@@ -67,9 +72,19 @@ do
 	end
 end
 
+local TENTACLES = 16
+
 -- State -----------------------------------------------------------------
 
 local s
+
+local function filled(n, v)
+	local t = {}
+	for i = 1, n do
+		t[i] = v
+	end
+	return t
+end
 
 -- Stable pseudo-random number in [0, 1) for item i. slot selects the stream.
 local function hash(i, slot)
@@ -85,38 +100,90 @@ local HEIGHT = 0.8
 local SQUEEZE, STRETCH, CURL = 0.3, 0.22, 0.4
 local LAPPETS, LAPPET = 16, 0.035 -- scallops along the rim
 local WOBBLE = 0.03
+local RIM_Y = -HEIGHT * cos(ARC) -- how far the rim hangs below the middle
+
+-- Tentacles hang from the rim, four oral arms from under the middle. Both are
+-- chains of nodes in the world, so they trail behind the bell.
+local TENTACLE_LEN, TENTACLE_NODES = 2.7, 16
+local ARM_LEN, ARM_NODES, ARM_FROM = 1.5, 10, 0.16
+
+-- Makes a chain of n nodes, length long in all. It is put in place at the
+-- first move.
+local function new_rope(n, length, angle, index)
+	local r = {
+		n = n,
+		seg = length / (n - 1),
+		angle = angle, -- around the axis of the bell
+		phase = hash(angle * 17 + index, 3) * TAU,
+		fresh = true,
+		x = filled(n, 0),
+		y = filled(n, 0),
+		z = filled(n, 0),
+		ox = filled(n, 0),
+		oy = filled(n, 0),
+		oz = filled(n, 0),
+	}
+	return r
+end
 
 -- x and y are in bell radii, size scales the whole jelly.
-local function new_jelly(seed, size)
-	return {
+local function new_jelly(seed, size, tentacles, nodes)
+	local j = {
 		seed = seed,
 		size = size,
 		x = 0,
 		y = 0,
+		heading = 0,
+		ch = 1, -- cos and sin of the heading
+		sh = 0,
 		spin = hash(seed, 1) * TAU,
 		stroke_at = -huge,
 		peak = 0, -- squeeze at the end of the contraction
 		from = 0, -- and at its start
 		c = 0, -- squeeze now, about 0..1
+		tentacles = {},
+		arms = {},
 	}
+	for i = 1, tentacles do
+		local angle = (i - 0.5) / tentacles * TAU
+		local length = TENTACLE_LEN * (0.8 + 0.4 * hash(seed + i, 2))
+		j.tentacles[i] = new_rope(nodes, length, angle, i)
+	end
+	for i = 1, 4 do
+		local angle = (i - 0.5) / 4 * TAU
+		j.arms[i] = new_rope(floor(nodes * ARM_NODES / TENTACLE_NODES + 0.5), ARM_LEN * (0.9 + 0.2 * hash(seed + i, 4)),
+			angle, i)
+	end
+	return j
 end
 
 local function reset()
 	s = { time = 0 } -- s
-	s.jelly = new_jelly(1, 1)
+	s.jelly = new_jelly(1, 1, TENTACLES, TENTACLE_NODES)
 end
 
 reset()
 
 -- Swimming -------------------------------------------------------------
 
--- stroke squeezes the bell, swim moves it by a tick.
+-- stroke squeezes the bell, swim moves the jelly by a tick.
 local stroke, swim, bell_point
 
 do
 	local CONTRACT, RELAX = 0.3, 0.8 -- s of a stroke
 	local OVERSHOOT = 0.12 -- how far the bell flares out while it relaxes
 	local SPIN = 0.1 -- rad/s around its axis
+	local TILT = 0.5 -- most it leans
+	local K_HEAD = 1 - exp(-1.2 * TICK)
+
+	-- The water: drag per tick, a slow sinking and a current that sways
+	-- the chains.
+	local DAMP = 0.92
+	-- Share of the pull of the chain that doesn't turn into speed. Without
+	-- it a lunge flings the tentacles up over the bell.
+	local CALM = 0.8
+	local FALL = 1.6 -- bell radii/s²
+	local SWAY = 0.45
 
 	-- Squeeze of the bell at age s into a stroke.
 	local function squeeze(j, age)
@@ -131,8 +198,8 @@ do
 		return j.peak * (1 - u) * (1 - u) * (1 + 2 * u) - OVERSHOOT * j.peak * sin(pi * u)
 	end
 
-	-- A point on the surface of the bell at latitude f and angle a, in bell
-	-- radii.
+	-- A point on the surface of the bell at latitude f and angle a, in the
+	-- body of j: before the heading, in its own bell radii.
 	function bell_point(j, f, a)
 		local c = j.c
 		local t = f * (ARC + CURL * c)
@@ -148,10 +215,70 @@ do
 		j.stroke_at = s.time
 	end
 
-	function swim()
-		local j = s.jelly
-		j.c = squeeze(j, s.time - j.stroke_at)
+	-- Moves rope r of j by a tick. ax, ay, az is where it hangs, in the
+	-- world.
+	local function move_rope(j, r, ax, ay, az, push)
+		local x, y, z, ox, oy, oz = r.x, r.y, r.z, r.ox, r.oy, r.oz
+		local n, seg = r.n, r.seg * j.size
+		if r.fresh then
+			r.fresh = false
+			for i = 1, n do
+				x[i], y[i], z[i] = ax, ay + (i - 1) * seg, az
+				ox[i], oy[i], oz[i] = x[i], y[i], z[i]
+			end
+		end
+		x[1], y[1], z[1] = ax, ay, az
+		local tt = TICK * TICK * j.size
+		local wave = s.time * 0.9 + r.phase
+		for i = 2, n do
+			local px, py, pz = x[i], y[i], z[i]
+			local bend = wave + i * 0.35
+			x[i] = px + (px - ox[i]) * DAMP + push * sin(bend) * tt
+			y[i] = py + (py - oy[i]) * DAMP + FALL * tt
+			z[i] = pz + (pz - oz[i]) * DAMP + push * cos(bend * 0.8) * tt
+			ox[i], oy[i], oz[i] = px, py, pz
+		end
+		-- Each node keeps its distance to the one before. Pulling them in
+		-- order from the root is stable, and it is all a chain in water
+		-- needs.
+		for i = 2, n do
+			local dx, dy, dz = x[i] - x[i - 1], y[i] - y[i - 1], z[i] - z[i - 1]
+			local d = sqrt(dx * dx + dy * dy + dz * dz)
+			local nx, ny, nz = x[i - 1], y[i - 1] + seg, z[i - 1]
+			if d > 1e-9 then
+				local k = seg / d
+				nx, ny, nz = nx + dx * k, ny - seg + dy * k, nz + dz * k
+			end
+			ox[i], oy[i], oz[i] = ox[i] + (nx - x[i]) * CALM, oy[i] + (ny - y[i]) * CALM, oz[i] + (nz - z[i]) * CALM
+			x[i], y[i], z[i] = nx, ny, nz
+		end
+	end
+
+	local function move_jelly(j, target)
+		local age = s.time - j.stroke_at
+		j.c = squeeze(j, age)
+		j.heading = j.heading + (max(-TILT, min(TILT, target)) - j.heading) * K_HEAD
+		j.ch, j.sh = cos(j.heading), sin(j.heading)
 		j.spin = j.spin + SPIN * TICK
+
+		local size, ch, sh = j.size, j.ch, j.sh
+		for _, r in ipairs(j.tentacles) do
+			local bx, by, bz = bell_point(j, 1, r.angle)
+			move_rope(j, r, j.x + (bx * ch - by * sh) * size, j.y + (bx * sh + by * ch) * size, bz * size, SWAY)
+		end
+		local under = RIM_Y * 0.5
+		for _, r in ipairs(j.arms) do
+			local a = r.angle + j.spin
+			local bx, bz = ARM_FROM * (1 - SQUEEZE * j.c) * cos(a), ARM_FROM * sin(a)
+			move_rope(j, r, j.x + (bx * ch - under * sh) * size, j.y + (bx * sh + under * ch) * size, bz * size, SWAY)
+		end
+	end
+
+	function swim()
+		local jelly = s.jelly
+		local t = s.time
+		-- It leans a little now and then.
+		move_jelly(jelly, 0.3 * sin(t * 0.13) + 0.15 * sin(t * 0.31 + 1))
 	end
 end
 
@@ -176,8 +303,10 @@ do
 	local PITCH = 0.32
 	local CP, SP = cos(PITCH), sin(PITCH)
 
-	-- Bell radii the panel shows, at least.
-	local WIDE, HIGH = 3.4, 2
+	-- Bell radii the panel is high: the whole jelly in a tall panel, only
+	-- the bell and the start of its tentacles in a flat one.
+	local TALL, FLAT = 4.1, 2
+	local WIDE = 3.4 -- and wide, at least
 
 	-- Grid of the bell: points around it and rings from apex to rim.
 	local AROUND, LATITUDES, MERIDIANS = 48, 12, 16
@@ -217,9 +346,11 @@ do
 		for y = 0, h - 1 do
 			cell_y[y], dot_y[y] = floor(y / 4) * cols + 1, y % 4 * 2 + 1
 		end
-		unit = max(1, min(w / WIDE, h / HIGH))
+		-- A flat panel zooms in on the bell, a tall one shows it all.
+		local tall = max(0, min(1, (lines - 8) / 20))
+		unit = max(1, min(w / WIDE, h / (FLAT + (TALL - FLAT) * tall)))
 		half_w = w / 2
-		mid_y = unit * (0.3 + HEIGHT)
+		mid_y = unit * (0.3 + HEIGHT + 0.25 * tall)
 	end
 
 	-- Draws a line between two points on the panel, in dots. It is clipped
@@ -270,10 +401,86 @@ do
 		return (ramp - 1) * RAMP + floor(max(0, min(1, f)) * (STEPS - 1) + 0.5) * LIT + max(1, min(LIT, level))
 	end
 
+	-- Draws a chain as a line through its nodes, ox, oy the middle of its
+	-- jelly on the panel, k dots per bell radius.
+	local function draw_rope(j, r, ox, oy, k, ramp)
+		local x, y, z = r.x, r.y, r.z
+		local n = r.n
+		local x0, y0
+		for i = 1, n do
+			local lx, ly, lz = x[i] - j.x, y[i] - j.y, z[i]
+			local x1, y1 = ox + lx * k, oy + (ly * CP + lz * SP) * k
+			if i > 1 then
+				local along = (i - 1) / (n - 1)
+				local front = (lz * CP - ly * SP) / j.size
+				local level = 4 + floor(1.2 * front + 0.5 - 2.5 * along)
+				seg(x0, y0, x1, y1, ink(ramp, along, level), level)
+			end
+			x0, y0 = x1, y1
+		end
+	end
+
+	-- An oral arm: a ribbon of three strands that ruffle around the chain.
+	local function draw_arm(j, r, ox, oy, k, ramp)
+		local x, y, z = r.x, r.y, r.z
+		local n = r.n
+		local time = s.time
+		for strand = -1, 1 do
+			local x0, y0
+			for i = 1, n do
+				local lx, ly, lz = x[i] - j.x, y[i] - j.y, z[i]
+				local cx, cy = ox + lx * k, oy + (ly * CP + lz * SP) * k
+				-- Across the chain, from the node before to the one after.
+				local a, b = max(1, i - 1), min(n, i + 1)
+				local tx, ty = x[b] - x[a], y[b] - y[a]
+				local len = sqrt(tx * tx + ty * ty) + 1e-9
+				local along = (i - 1) / (n - 1)
+				local width = 0.09 * j.size * k * (1 - 0.5 * along)
+					* (0.6 + 0.4 * sin(i * 1.9 + time * 2.1 + strand * 2 + r.phase))
+				local x1, y1 = cx - ty / len * width * strand, cy + tx / len * width * strand
+				if i > 1 then
+					local front = (lz * CP - ly * SP) / j.size
+					seg(x0, y0, x1, y1, ink(ramp, along, 4 + floor(front + 0.5) - (strand == 0 and 0 or 1)),
+						4)
+				end
+				x0, y0 = x1, y1
+			end
+		end
+	end
+
+	-- Four horseshoes inside the bell, around its axis, the way a moon jelly
+	-- has them.
+	local function draw_core(j, ox, oy, k)
+		local size, c, ch, sh = j.size, j.c, j.ch, j.sh
+		local y = -HEIGHT * 0.35 * (1 + STRETCH * c)
+		local reach = 0.4 * (1 - SQUEEZE * c)
+		local level = 5
+		for q = 0, 3 do
+			local at = j.spin + (q + 0.5) * pi / 2
+			local mx, mz = reach * cos(at), reach * sin(at)
+			for loop = 0, 1 do
+				local radius = (0.22 - 0.06 * loop) * (1 - 0.5 * SQUEEZE * c)
+				local x0, y0
+				for i = 0, 12 do
+					-- The gap of the horseshoe faces the axis.
+					local a = at + pi + 0.8 + i / 12 * (TAU - 1.6)
+					local bx, bz = mx + radius * cos(a), mz + radius * sin(a)
+					local wx, wy, wz = (bx * ch - y * sh) * size, (bx * sh + y * ch) * size, bz * size
+					local x1, y1 = ox + wx * k, oy + (wy * CP + wz * SP) * k
+					if i > 0 then
+						seg(x0, y0, x1, y1, ink(CORE, i / 12, level - loop), level - loop)
+					end
+					x0, y0 = x1, y1
+				end
+			end
+		end
+	end
+
 	local function draw_jelly(j)
 		local k = unit
 		local ox, oy = half_w + j.x * k, mid_y + j.y * k
 		local size = j.size
+		local ch, sh = j.ch, j.sh
 		local around, latitudes = AROUND, LATITUDES
 
 		-- The grid of the bell: latitude 0 is the apex, around wraps.
@@ -281,11 +488,25 @@ do
 			local f = row / latitudes
 			for m = 1, around do
 				local bx, by, bz = bell_point(j, f, (m - 1) / around * TAU)
-				local wx, wy, wz = bx * size, by * size, bz * size
+				local wx, wy, wz = (bx * ch - by * sh) * size, (bx * sh + by * ch) * size, bz * size
 				local at = row * around + m
 				gx[at], gy[at], gz[at] = ox + wx * k, oy + (wy * CP + wz * SP) * k, (wz * CP - wy * SP) / size
 			end
 		end
+
+		-- Tentacles and arms behind the bell are drawn before it, but colors
+		-- go by level anyway, so the order only matters for ties.
+		for _, r in ipairs(j.tentacles) do
+			if not r.fresh then
+				draw_rope(j, r, ox, oy, k, TENTACLE)
+			end
+		end
+		for _, r in ipairs(j.arms) do
+			if not r.fresh then
+				draw_arm(j, r, ox, oy, k, ARM)
+			end
+		end
+		draw_core(j, ox, oy, k)
 
 		-- Every third ring of the grid, and the rim. Their back half is
 		-- faint, so the front reads as glass in front of it.
