@@ -1,4 +1,5 @@
--- Jellyfish: a jellyfish drawn with Braille dots.
+-- Jellyfish: a jellyfish that swims up through marine snow, drawn with
+-- Braille dots.
 
 local p = plugin.register({
 	name = "Jellyfish",
@@ -23,7 +24,7 @@ local RESET = "\27[0m"
 -- between two colors: the bell from its top to its rim, a tentacle from its
 -- root to its tip. Levels 1 to 6 go from faint to full, LIT is lightened
 -- towards white. A cell keeps the color of the brightest dot drawn into it.
-local BELL, CORE, ARM, TENTACLE = 1, 2, 3, 4
+local BELL, CORE, ARM, TENTACLE, SNOW = 1, 2, 3, 4, 5
 local STEPS, LIT = 8, 7
 local RAMP = STEPS * LIT
 
@@ -48,6 +49,7 @@ do
 		[CORE] = { "core", "rim" },
 		[ARM] = { "core", "rim" },
 		[TENTACLE] = { "tentacle", "rim" },
+		[SNOW] = { "tentacle", "top" },
 	}
 
 	local function fg(c, level)
@@ -133,6 +135,8 @@ local function new_jelly(seed, size, tentacles, nodes)
 		size = size,
 		x = 0,
 		y = 0,
+		vx = 0,
+		vy = 0,
 		heading = 0,
 		ch = 1, -- cos and sin of the heading
 		sh = 0,
@@ -158,7 +162,29 @@ local function new_jelly(seed, size, tentacles, nodes)
 end
 
 local function reset()
-	s = { time = 0 } -- s
+	s = {
+		time = 0, -- s
+
+		-- The camera follows the jelly. Its speed smears the snow.
+		cam_x = 0,
+		cam_y = 0,
+		cam_vx = 0,
+		cam_vy = 0,
+		pace = 0, -- how fast the jelly rises, averaged over a few strokes
+
+		-- What the panel shows, in bell radii: half its width, and how far
+		-- it reaches above and below the middle of the bell.
+		view_half = 2,
+		view_up = 1,
+		view_down = 3,
+
+		rings = {}, -- the vortex rings the strokes leave behind
+		ring_count = 0,
+	}
+	for i = 1, 6 do
+		s.rings[i] = { at = -huge }
+	end
+
 	s.jelly = new_jelly(1, 1, TENTACLES, TENTACLE_NODES)
 end
 
@@ -166,15 +192,20 @@ reset()
 
 -- Swimming -------------------------------------------------------------
 
--- stroke squeezes the bell, swim moves the jelly by a tick.
-local stroke, swim, bell_point
+-- stroke makes the jelly push off, swim moves it by a tick.
+local stroke, swim, bell_point, ring_state
 
 do
 	local CONTRACT, RELAX = 0.3, 0.8 -- s of a stroke
 	local OVERSHOOT = 0.12 -- how far the bell flares out while it relaxes
+	local THRUST = 6 -- bell radii/s² while it contracts
+	local DRAG = 2.2 -- per second
+	local SINK = 0.18 -- bell radii/s² down when it doesn't swim
 	local SPIN = 0.1 -- rad/s around its axis
 	local TILT = 0.5 -- most it leans
 	local K_HEAD = 1 - exp(-1.2 * TICK)
+	local K_CAM_Y, K_CAM_X = 1 - exp(-2.4 * TICK), 1 - exp(-0.8 * TICK)
+	local K_PACE = 1 - exp(-0.6 * TICK)
 
 	-- The water: drag per tick, a slow sinking and a current that sways
 	-- the chains.
@@ -184,6 +215,8 @@ do
 	local CALM = 0.8
 	local FALL = 1.6 -- bell radii/s²
 	local SWAY = 0.45
+
+	local RING_LIFE = 1.8
 
 	-- Squeeze of the bell at age s into a stroke.
 	local function squeeze(j, age)
@@ -213,6 +246,14 @@ do
 		j.from = j.c
 		j.peak = max(j.c, strength)
 		j.stroke_at = s.time
+		-- The water the bell pushes out rolls up into a ring.
+		s.ring_count = s.ring_count + 1
+		local ring = s.rings[s.ring_count % #s.rings + 1]
+		local rim = j.size * RIM_Y
+		ring.x, ring.y = j.x - j.sh * rim, j.y + j.ch * rim
+		ring.dx, ring.dy = -j.sh, j.ch
+		ring.ch, ring.sh = j.ch, j.sh
+		ring.size, ring.at, ring.strength = j.size, s.time, strength
 	end
 
 	-- Moves rope r of j by a tick. ax, ay, az is where it hangs, in the
@@ -257,8 +298,12 @@ do
 	local function move_jelly(j, target)
 		local age = s.time - j.stroke_at
 		j.c = squeeze(j, age)
+		local thrust = age < CONTRACT and THRUST * j.peak or 0
 		j.heading = j.heading + (max(-TILT, min(TILT, target)) - j.heading) * K_HEAD
 		j.ch, j.sh = cos(j.heading), sin(j.heading)
+		j.vx = (j.vx + j.sh * thrust * TICK) * (1 - DRAG * TICK)
+		j.vy = (j.vy - j.ch * thrust * TICK + SINK * TICK) * (1 - DRAG * TICK)
+		j.x, j.y = j.x + j.vx * j.size * TICK, j.y + j.vy * j.size * TICK
 		j.spin = j.spin + SPIN * TICK
 
 		local size, ch, sh = j.size, j.ch, j.sh
@@ -277,8 +322,25 @@ do
 	function swim()
 		local jelly = s.jelly
 		local t = s.time
-		-- It leans a little now and then.
-		move_jelly(jelly, 0.3 * sin(t * 0.13) + 0.15 * sin(t * 0.31 + 1))
+		-- It leans a little now and then, and back towards the middle.
+		local lean = 0.3 * sin(t * 0.13) + 0.15 * sin(t * 0.31 + 1) - 0.3 * jelly.x
+		move_jelly(jelly, lean)
+		-- The camera rises at the pace of the jelly and closes in on it, so
+		-- a stroke shows as a lunge but the jelly stays in its place.
+		local x, y = s.cam_x, s.cam_y
+		s.pace = s.pace + (jelly.vy * jelly.size - s.pace) * K_PACE
+		s.cam_x = x + (jelly.x - x) * K_CAM_X
+		s.cam_y = y + (jelly.y - y) * K_CAM_Y + s.pace * TICK
+		s.cam_vx, s.cam_vy = (s.cam_x - x) / TICK, (s.cam_y - y) / TICK
+	end
+
+	-- How far a vortex ring has come at age s: it slows down and widens.
+	function ring_state(age)
+		local u = age / RING_LIFE
+		if u < 0 or u > 1 then
+			return nil
+		end
+		return 0.9 * (1 - exp(-age * 1.8)), 0.75 + 0.7 * u, 1 - u
 	end
 end
 
@@ -310,6 +372,8 @@ do
 
 	-- Grid of the bell: points around it and rings from apex to rim.
 	local AROUND, LATITUDES, MERIDIANS = 48, 12, 16
+	local MAX_SNOW = 400
+	local STREAK = 0.08 -- s of motion the snow is smeared over
 
 	-- Braille bit of each dot in a cell, row by row.
 	local DOT = { 1, 8, 2, 16, 4, 32, 64, 128 }
@@ -321,6 +385,14 @@ do
 		for k, bit in ipairs(DOT) do
 			HAS[mask * 8 + k] = mask % (2 * bit) >= bit
 		end
+	end
+
+	-- Fixed places of the snow in the water.
+	local snow_u, snow_v, snow_d, snow_big = {}, {}, {}, {}
+	for i = 1, MAX_SNOW do
+		snow_u[i], snow_v[i] = hash(i, 32), hash(i, 33)
+		snow_d[i] = 0.25 + 0.7 * hash(i, 34) ^ 2
+		snow_big[i] = hash(i, 35) < 0.04
 	end
 
 	-- Per cell: its dots, its color and the level of that color.
@@ -351,6 +423,7 @@ do
 		unit = max(1, min(w / WIDE, h / (FLAT + (TALL - FLAT) * tall)))
 		half_w = w / 2
 		mid_y = unit * (0.3 + HEIGHT + 0.25 * tall)
+		s.view_half, s.view_up, s.view_down = half_w / unit, mid_y / unit, (h - mid_y) / unit
 	end
 
 	-- Draws a line between two points on the panel, in dots. It is clipped
@@ -392,6 +465,20 @@ do
 				if level >= levels[c] then
 					inks[c], levels[c] = ink, level
 				end
+			end
+		end
+	end
+
+	local function dot(x, y, ink, level)
+		if x >= 0 and x < w and y >= 0 and y < h then
+			local xi, yi = floor(x), floor(y)
+			local c, k = cell_y[yi] + cell_x[xi], dot_y[yi] + dot_x[xi]
+			local mask = dots[c]
+			if not HAS[mask * 8 + k] then
+				dots[c] = mask + DOT[k]
+			end
+			if level >= levels[c] then
+				inks[c], levels[c] = ink, level
 			end
 		end
 	end
@@ -478,8 +565,12 @@ do
 
 	local function draw_jelly(j)
 		local k = unit
-		local ox, oy = half_w + j.x * k, mid_y + j.y * k
+		local ox, oy = half_w + (j.x - s.cam_x) * k, mid_y + (j.y - s.cam_y) * k
 		local size = j.size
+		local reach = size * k * (TENTACLE_LEN * 1.25 + 1.5)
+		if ox < -reach or ox > w + reach or oy < -reach or oy > h + reach then
+			return
+		end
 		local ch, sh = j.ch, j.sh
 		local around, latitudes = AROUND, LATITUDES
 
@@ -543,6 +634,62 @@ do
 		end
 	end
 
+	-- The rings of water the strokes leave behind: dotted ellipses that
+	-- sink away from the bell and widen.
+	local function draw_rings()
+		for _, ring in ipairs(s.rings) do
+			local back, radius, left = ring_state(s.time - ring.at)
+			if back then
+				local k = unit
+				local size = ring.size
+				local cx = half_w + (ring.x + ring.dx * back * size - s.cam_x) * k
+				local cy = mid_y + (ring.y + ring.dy * back * size - s.cam_y) * k
+				local level = floor(1 + 2.5 * left * ring.strength)
+				local color = ink(BELL, 1, level)
+				local n = 36
+				local x0, y0
+				for i = 0, n do
+					local a = i / n * TAU
+					local bx, bz = radius * cos(a) * size, radius * sin(a) * size
+					local x1 = cx + bx * ring.ch * k
+					local y1 = cy + (bx * ring.sh * CP + bz * SP) * k
+					if i > 0 and i % 2 == 0 then
+						seg(x0, y0, x1, y1, color, level)
+					end
+					x0, y0 = x1, y1
+				end
+			end
+		end
+	end
+
+	-- Marine snow: specks at different depths that drift down and slide by
+	-- as the camera moves. Fast moves smear them.
+	local function draw_snow()
+		local n = floor(min(MAX_SNOW, cols * rows / 10))
+		local pad = 4
+		local tw, th = w + 2 * pad, h + 2 * pad
+		for i = 1, n do
+			local d = snow_d[i]
+			local k = unit * d
+			local x = (snow_u[i] * tw - s.cam_x * k) % tw - pad
+			local y = (snow_v[i] * th - s.cam_y * k + s.time * 0.06 * k) % th - pad
+			local level = 1 + floor(d * 2.5)
+			local color = ink(SNOW, snow_u[i], level)
+			if snow_big[i] then
+				dot(x - 1, y, color, level)
+				dot(x + 1, y, color, level)
+				dot(x, y - 1, color, level)
+				dot(x, y + 1, color, level)
+			end
+			local sx, sy = s.cam_vx * k * STREAK, s.cam_vy * k * STREAK
+			if sx * sx + sy * sy > 1 then
+				seg(x, y, x + sx, y + sy, color, level)
+			else
+				dot(x, y, color, level)
+			end
+		end
+	end
+
 	-- Turns the cells into lines of colored Braille. A cell without dots
 	-- doesn't switch the color. The frame is joined in chunks because the Lua
 	-- stack limits how many strings one concat takes.
@@ -587,6 +734,8 @@ do
 		for i = 1, rows * cols do
 			dots[i], inks[i], levels[i] = 0, 0, -huge
 		end
+		draw_snow()
+		draw_rings()
 		draw_jelly(s.jelly)
 		return encode()
 	end
