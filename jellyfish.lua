@@ -445,6 +445,7 @@ do
 	-- so 128 BPM strokes every second beat and drum and bass every fourth.
 	local STROKE, STROKE_CALM = 0.8, 0.6
 	local KICK_GAP = 0.9 -- s between strokes on kicks, while there is no tempo
+	local LEAST_GAP = 0.5 -- s between strokes on the beat, when the beat was just re-read
 	local IDLE_GAP = 1.7 -- s between strokes when there is music but no beat
 	local IDLE_STRENGTH = 0.55
 
@@ -706,14 +707,15 @@ do
 		end
 		local beats = (s.clock + LEAD - s.beat_at) / s.beat
 		local phase = beats - floor(beats)
-		-- The phase wraps on a beat.
-		if phase < s.beat_phase then
+		-- The phase wraps on a beat. It can also wrap when the tempo was
+		-- just re-read, so require most of a beat since the last one.
+		if phase < s.beat_phase and s.clock - s.predicted_at > 0.6 * s.beat then
 			s.predicted_at = s.clock
 			thump(BEAT_THUMP * s.confidence)
 			s.beats = s.beats + 1
 			if s.beats >= stroke_beats() then
 				s.beats = 0
-				if s.quiet < SILENCE_STOP then
+				if s.quiet < SILENCE_STOP and s.time - s.jelly.stroke_at >= LEAST_GAP then
 					stroke(s.jelly, 0.7 + 0.3 * s.loud)
 				end
 			end
