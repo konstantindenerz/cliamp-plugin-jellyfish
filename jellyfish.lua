@@ -1,5 +1,7 @@
 -- Jellyfish: a jellyfish that swims to the music, drawn with Braille dots.
--- It strokes on the kicks, but never faster than a real one would.
+-- It strokes on the beat, but never faster than a real one would, so on fast
+-- music it strokes every second or fourth beat and the beats in between go
+-- into its light.
 
 local p = plugin.register({
 	name = "Jellyfish",
@@ -19,6 +21,7 @@ local BANDS = 10
 local TICK = 0.025
 
 local SILENCE_STOP = 0.5 -- s of silence before the jelly stops swimming
+local FLUX_LEN = 240 -- ticks of onset history the tempo is read from (6 s)
 
 -- Colors -----------------------------------------------------------------
 
@@ -176,11 +179,34 @@ local function reset()
 		has_prev = false,
 		last_kick = -huge,
 
+		-- Tempo. flux is a ring of the onset strength per tick, the newest
+		-- at flux_head. beat is the period in s (0 = none yet), beat_at the
+		-- time of a beat. rival is a period that may take over, rival_count
+		-- how many checks in a row it has won.
+		flux = filled(FLUX_LEN, 0),
+		flux_head = FLUX_LEN,
+		since_tempo = 0, -- ticks
+		beat = 0,
+		beat_at = 0,
+		confidence = 0, -- 0..1
+		rival = 0,
+		rival_count = 0,
+		beats = 0, -- beats since the last stroke
+
+		-- Slow averages of the top three bands and of all of them. Music
+		-- with hardly any highs, like lo-fi, counts as calm.
+		avg_top = 0,
+		avg_all = 0,
+		calm = false,
+
 		quiet = SILENCE_STOP, -- s of silence
 
-		-- thump is the pulse of the kicks: it jumps on one and decays right
-		-- away.
+		-- thump is the pulse of the beat: it jumps on a kick and decays right
+		-- away. predicted_at is the last beat that came from the tempo
+		-- instead of a kick.
 		thump = 0,
+		predicted_at = -huge,
+		beat_phase = 0,
 
 		kick_at = -huge,
 		kick_strength = 0,
@@ -194,10 +220,14 @@ local function reset()
 		last_bands = filled(BANDS, 0), -- the bands of the previous frame
 		mid_bands = filled(BANDS, 0),
 
-		-- A kick is a rise over bands from..to that tops mean + k * deviation
-		-- of the recent rises, and floor. gap is the least distance between
-		-- two kicks in ticks: 240 a minute.
-		kick = { from = 1, to = 3, k = 2.0, floor = 0.05, gap = 10, mean = 0.03, dev = 0.02, since = 10 },
+		-- Lows, mids and highs. A hit is a rise over bands from..to that
+		-- tops mean + k * deviation of the recent rises, and floor. gap is
+		-- the least distance between two hits in ticks: 240 kicks a minute.
+		onsets = {
+			{ from = 1, to = 3, k = 2.0, floor = 0.05, gap = 10 },
+			{ from = 4, to = 6, k = 2.0, floor = 0.04, gap = 8 },
+			{ from = 7, to = 10, k = 1.8, floor = 0.025, gap = 6 },
+		},
 
 		-- The camera follows the jelly. Its speed smears the snow.
 		cam_x = 0,
@@ -215,6 +245,9 @@ local function reset()
 		rings = {}, -- the vortex rings the strokes leave behind
 		ring_count = 0,
 	}
+	for _, o in ipairs(s.onsets) do
+		o.mean, o.dev, o.since, o.over = 0.03, 0.02, o.gap, 0
+	end
 	for i = 1, 6 do
 		s.rings[i] = { at = -huge }
 	end
@@ -386,13 +419,42 @@ end
 local play, rest
 
 do
-	-- A real jelly strokes about once a second.
-	local KICK_GAP = 0.9 -- s between two strokes on kicks
-	local IDLE_GAP = 1.7 -- s between strokes when there is music but no kick
+	-- The tempo is read every TEMPO_EVERY ticks, as a beat of LAG_MIN to
+	-- LAG_MAX ticks (60 to 185 BPM). Hi-hats count half in the flux, or the
+	-- eighths pass for the beat.
+	local TEMPO_EVERY = 20
+	local LAG_MIN, LAG_MAX = 13, 40
+	local FLUX_WEIGHT = { 1, 1, 0.5 }
+	local PRIOR_WIDTH = 1.0 -- octaves
+	-- The bands can't tell a beat from half or double of it, so the period
+	-- is folded into one octave: FOLD to 2 * FOLD seconds (85 to 170 BPM),
+	-- or 55 to 110 BPM for calm music. Music turns calm when the top bands
+	-- hold less than MUFFLED of the level, and lively again above BRIGHT.
+	local FOLD, FOLD_CALM = 0.5 / 2 ^ 0.5, 0.55
+	local MUFFLED, BRIGHT = 0.045, 0.06
+	local FOLD_SLACK = 1.08 -- the beat may be this far outside the octave before it's refolded
+	local SALIENT = 1.5 -- best score against the mean score, to count as a beat
+	local SAME = 0.06 -- periods this close are the same tempo
+	local MARGIN = 1.3 -- another tempo has to score this much better
+	local RIVAL_WINS = 3 -- this many checks in a row to take over
+	local CONF_STEP = 0.25
+	local PHASES = 16
+
+	-- A real jelly strokes about once a second. The stroke takes as many
+	-- beats as it needs to last at least STROKE (or STROKE_CALM) seconds,
+	-- so 128 BPM strokes every second beat and drum and bass every fourth.
+	local STROKE, STROKE_CALM = 0.8, 0.6
+	local KICK_GAP = 0.9 -- s between strokes on kicks, while there is no tempo
+	local IDLE_GAP = 1.7 -- s between strokes when there is music but no beat
 	local IDLE_STRENGTH = 0.55
 
 	local SILENCE = 0.02
 	local MUTE = 0.3 -- s without hits after a break, while the bands rise again
+
+	-- A predicted beat fires LEAD seconds early, because the bands lag the
+	-- sound.
+	local LEAD = 0.05
+	local BEAT_THUMP = 0.7 -- its thump at full confidence
 
 	local HIT_TYPICAL = 0.6 -- strength of a hit as strong as the recent ones
 
@@ -406,6 +468,7 @@ do
 
 	local K_LOUD = per_tick(1.5)
 	local K_LEVEL_UP, K_LEVEL_DOWN = per_tick(12), per_tick(6)
+	local K_SLOW = per_tick(0.15)
 	local K_THUMP = per_tick(8)
 
 	-- Tracks each band against its own recent range. Returns the overall
@@ -425,45 +488,285 @@ do
 		return loud
 	end
 
-	-- Slow strokes to music without kicks.
+	-- A beat also repeats at its multiples, so half and double tempo fit
+	-- the music just as well. PRIOR prefers the period closest to 0.5 s.
+	-- It is indexed in quarter ticks from LAG_MIN, like scores below.
+	local PRIOR = {}
+	for i = 0, (LAG_MAX - LAG_MIN) * 4 do
+		local octaves = math.log((LAG_MIN + i / 4) * TICK / 0.5) / math.log(2)
+		PRIOR[i] = exp(-0.5 * (octaves / PRIOR_WIDTH) ^ 2)
+	end
+
+	-- Scratch tables of estimate_tempo: the flux oldest first, the same
+	-- smoothed and less its mean, its autocorrelation by lag in ticks, the
+	-- score per period, and the flux summed per part of a beat.
+	local raw, wave, acf, scores, phases = {}, {}, {}, {}, {}
+	local ACF_MAX = 4 * LAG_MAX + 3 -- refining the period looks 3 ticks past 4 beats
+
+	-- Autocorrelation at a fractional lag.
+	local function acf_at(lag)
+		local whole = floor(lag)
+		return acf[whole] + (acf[whole + 1] - acf[whole]) * (lag - whole)
+	end
+
+	-- Where the top of a peak lies between its three samples, as an offset
+	-- of -0.5..0.5 from the middle one.
+	local function peak_offset(before, top, after)
+		local bend = before - 2 * top + after
+		if not (bend < 0) then
+			return 0
+		end
+		return max(-0.5, min(0.5, 0.5 * (before - after) / bend))
+	end
+
+	-- Music repeats every two beats more than every single one, and its
+	-- eighths repeat too, so a period may be double the beat or half of it.
+	-- fold_period moves it into the octave for the current mood.
+	local function fold_period(period)
+		local least = s.calm and FOLD_CALM or FOLD
+		while period >= 2 * least do
+			period = period / 2
+		end
+		while period < least do
+			period = period * 2
+		end
+		return period
+	end
+
+	-- Decides between calm and lively from the share of the top bands, and
+	-- refolds the beat when that changes.
+	local function update_calm(top, all)
+		if all < SILENCE then
+			return
+		end
+		if s.avg_all == 0 then
+			s.avg_top, s.avg_all = top, all
+		end
+		s.avg_top = s.avg_top + (top - s.avg_top) * K_SLOW
+		s.avg_all = s.avg_all + (all - s.avg_all) * K_SLOW
+		local share = s.avg_top / s.avg_all
+		local calm = s.calm
+		if share < MUFFLED then
+			calm = true
+		elseif share > BRIGHT then
+			calm = false
+		end
+		if calm ~= s.calm then
+			s.calm = calm
+			if s.beat > 0 then
+				s.beat = fold_period(s.beat)
+			end
+		end
+	end
+
+	-- How well the current beat still fits: the best score near its period,
+	-- near half of it and near double.
+	local function current_score()
+		local best = 0
+		for octave = -1, 1 do
+			local ticks = s.beat * 2 ^ octave / TICK
+			local from = math.ceil((ticks * (1 - SAME) - LAG_MIN) * 4)
+			local to = floor((ticks * (1 + SAME) - LAG_MIN) * 4)
+			for i = max(0, from), min((LAG_MAX - LAG_MIN) * 4, to) do
+				best = max(best, scores[i])
+			end
+		end
+		return best
+	end
+
+	-- Reads the beat from the rises of all bands instead of the kicks alone:
+	-- a breakbeat has its kicks off the beat and the snare on it. The beat is
+	-- the lag at which the flux repeats, at its multiples too.
+	local function estimate_tempo()
+		-- A beat rarely falls on a tick, so its rise shows up a tick early
+		-- or late. Without smoothing, those beats don't correlate.
+		local flux, head = s.flux, s.flux_head
+		local mean = 0
+		for i = 1, FLUX_LEN do
+			raw[i] = flux[(head + i - 1) % FLUX_LEN + 1]
+			mean = mean + raw[i] / FLUX_LEN
+		end
+		raw[-1], raw[0], raw[FLUX_LEN + 1], raw[FLUX_LEN + 2] = 0, 0, 0, 0
+		local power = 0
+		for i = 1, FLUX_LEN do
+			local v = (raw[i - 2] + 2 * raw[i - 1] + 3 * raw[i] + 2 * raw[i + 1] + raw[i + 2]) / 9
+			v = max(0, v - mean)
+			wave[i] = v
+			power = power + v * v
+		end
+		local best, lag, total = 0, 0, 0
+		if power > 1e-6 then
+			for l = LAG_MIN, ACF_MAX do
+				local sum = 0
+				for t = l + 1, FLUX_LEN do
+					sum = sum + wave[t] * wave[t - l]
+				end
+				acf[l] = sum / (FLUX_LEN - l)
+			end
+			for i = 0, (LAG_MAX - LAG_MIN) * 4 do
+				local l = LAG_MIN + i / 4
+				local score = (acf_at(l) + acf_at(2 * l) + acf_at(3 * l) + acf_at(4 * l)) * PRIOR[i]
+				scores[i] = score
+				total = total + score
+				if score > best then
+					best, lag = score, l
+				end
+			end
+		end
+		if best <= 0 or best * ((LAG_MAX - LAG_MIN) * 4 + 1) < SALIENT * total then
+			-- No beat in there.
+			s.confidence = max(0, s.confidence - CONF_STEP / 2)
+			return
+		end
+
+		-- Refine the period at four beats, where it's four times as precise.
+		local at = floor(4 * lag + 0.5)
+		local peak = acf[at]
+		for l = at - 2, at + 2 do
+			if acf[l] > peak then
+				peak, at = acf[l], l
+			end
+		end
+		local period = fold_period((at + peak_offset(acf[at - 1], peak, acf[at + 1])) / 4 * TICK)
+		-- A period right at the edge of the octave lands on the other side
+		-- at the next check, and the strokes would double. So stay with the
+		-- current beat, unless that one has left the octave for good.
+		local least = s.calm and FOLD_CALM or FOLD
+		if s.beat > 0 and (s.beat < least / FOLD_SLACK or s.beat >= 2 * least * FOLD_SLACK) then
+			s.beat = fold_period(s.beat)
+		end
+		if abs(2 * period - s.beat) < SAME * s.beat then
+			period = 2 * period
+		elseif abs(period / 2 - s.beat) < SAME * s.beat then
+			period = period / 2
+		end
+
+		if s.beat == 0 or abs(period - s.beat) < SAME * s.beat then
+			s.beat = s.beat == 0 and period or s.beat + (period - s.beat) * 0.4
+			s.confidence = min(1, s.confidence + CONF_STEP)
+			s.rival_count = 0
+		elseif best > MARGIN * current_score() then
+			-- Another tempo fits much better. It takes over if it lasts.
+			s.confidence = max(0, s.confidence - CONF_STEP / 2)
+			if abs(period - s.rival) < SAME * s.rival then
+				s.rival_count = s.rival_count + 1
+			else
+				s.rival, s.rival_count = period, 1
+			end
+			if s.rival_count >= RIVAL_WINS then
+				s.beat, s.rival_count = period, 0
+			end
+		else
+			-- The current beat fits about as well. Dense music has many
+			-- periods that do; don't hop between them.
+			s.confidence = min(1, s.confidence + CONF_STEP)
+			s.rival_count = 0
+		end
+
+		-- Phase: the part of the beat that collects the most flux is the beat.
+		local ticks = s.beat / TICK
+		for i = 1, PHASES do
+			phases[i] = 0
+		end
+		for t = 1, FLUX_LEN do
+			local part = floor((FLUX_LEN - t) % ticks / ticks * PHASES) % PHASES + 1
+			phases[part] = phases[part] + wave[t]
+		end
+		local most, part = 0, 1
+		for i = 1, PHASES do
+			if phases[i] > most then
+				most, part = phases[i], i
+			end
+		end
+		local shift = peak_offset(phases[(part - 2) % PHASES + 1], most, phases[part % PHASES + 1])
+		local ago = (part - 0.5 + shift) / PHASES * ticks
+		s.beat_at = s.clock - ago * TICK
+	end
+
+	-- Beats per stroke: the least power of two that makes a stroke last
+	-- STROKE seconds.
+	local function stroke_beats()
+		local least = s.calm and STROKE_CALM or STROKE
+		local n = 1
+		while s.beat * n < least and n < 8 do
+			n = n * 2
+		end
+		return n
+	end
+
+	local function thump(strength)
+		s.thump = max(s.thump, strength)
+	end
+
+	-- Thumps on the beats of the tempo, so the jelly also glows where no
+	-- kick was found, and strokes on every few of them.
+	local function predict_beat()
+		if s.beat <= 0 or s.confidence < 0.5 then
+			return
+		end
+		local beats = (s.clock + LEAD - s.beat_at) / s.beat
+		local phase = beats - floor(beats)
+		-- The phase wraps on a beat.
+		if phase < s.beat_phase then
+			s.predicted_at = s.clock
+			thump(BEAT_THUMP * s.confidence)
+			s.beats = s.beats + 1
+			if s.beats >= stroke_beats() then
+				s.beats = 0
+				if s.quiet < SILENCE_STOP then
+					stroke(s.jelly, 0.7 + 0.3 * s.loud)
+				end
+			end
+		end
+		s.beat_phase = phase
+	end
+
+	-- Slow strokes to music without a beat. On kicks it strokes in
+	-- detect_hits.
 	local function free_strokes()
 		local since = s.time - s.jelly.stroke_at
-		if s.quiet < SILENCE_STOP and since >= IDLE_GAP then
+		if s.confidence < 0.5 and s.quiet < SILENCE_STOP and since >= IDLE_GAP then
 			stroke(s.jelly, IDLE_STRENGTH)
 		end
 	end
 
-	-- Finds the kicks as rises of the low bands, not as levels, so a loud bass
-	-- line doesn't hide them.
-	local function detect_kicks(bands)
+	-- Finds the kicks as rises, not levels, so a loud bass line doesn't hide
+	-- them.
+	local function detect_hits(bands)
 		local prev = s.prev
+		local flux = 0
 		if s.has_prev then
-			local o = s.kick
-			local rise = 0
-			for i = o.from, o.to do
-				rise = rise + max(0, bands[i] - prev[i])
+			local onsets = s.onsets
+			for part, o in ipairs(onsets) do
+				local rise = 0
+				for i = o.from, o.to do
+					rise = rise + max(0, bands[i] - prev[i])
+				end
+				flux = flux + rise * FLUX_WEIGHT[part]
+				local threshold = max(o.mean + o.k * o.dev, o.floor)
+				o.over = rise / threshold
+				o.mean = o.mean * 0.92 + rise * 0.08
+				o.dev = o.dev * 0.92 + abs(rise - o.mean) * 0.08
 			end
-			local over = rise / max(o.mean + o.k * o.dev, o.floor)
-			o.mean = o.mean * 0.92 + rise * 0.08
-			o.dev = o.dev * 0.92 + abs(rise - o.mean) * 0.08
-			local hit = over > 1 and o.since + 1 >= o.gap
-			o.since = hit and 0 or o.since + 1
+			local kick = onsets[1]
+			local hit = kick.over > 1 and kick.since + 1 >= kick.gap
+			kick.since = hit and 0 or kick.since + 1
 			if hit and s.mute <= 0 then
 				-- Rate the hit against the recent ones, or every kick looks
 				-- hard.
 				local usual = s.typical
 				local strength = HIT_TYPICAL
 				if usual > 0 then
-					strength = min(1, HIT_TYPICAL * over / usual)
-					s.typical = usual + (over - usual) * 0.2
+					strength = min(1, HIT_TYPICAL * kick.over / usual)
+					s.typical = usual + (kick.over - usual) * 0.2
 				else
-					s.typical = over
+					s.typical = kick.over
 				end
 				-- A ring of light runs down the bell.
 				s.kick_at, s.kick_strength = s.clock, strength
-				s.thump = max(s.thump, strength)
+				thump(strength)
 				s.last_kick = s.clock
-				if s.time - s.jelly.stroke_at >= KICK_GAP then
+				if s.confidence < 0.5 and s.time - s.jelly.stroke_at >= KICK_GAP then
 					stroke(s.jelly, 0.6 + 0.4 * strength)
 				end
 			end
@@ -472,6 +775,8 @@ do
 		for i = 1, BANDS do
 			prev[i] = bands[i]
 		end
+		s.flux_head = s.flux_head % FLUX_LEN + 1
+		s.flux[s.flux_head] = flux
 	end
 
 	-- cliamp smooths the bands and hands over their state at the end of a
@@ -500,12 +805,19 @@ do
 		end
 		s.mute = max(0, s.mute - TICK)
 		s.thump = s.thump - s.thump * K_THUMP
-		detect_kicks(bands)
+		detect_hits(bands)
+		predict_beat()
+		s.since_tempo = s.since_tempo + 1
+		if s.since_tempo >= TEMPO_EVERY then
+			s.since_tempo = 0
+			estimate_tempo()
+		end
 		local sum = 0
 		for i = 1, BANDS do
 			sum = sum + bands[i]
 		end
 		s.quiet = sum / BANDS < SILENCE and s.quiet + TICK or 0
+		update_calm((bands[BANDS - 2] + bands[BANDS - 1] + bands[BANDS]) / 3, sum / BANDS)
 		free_strokes()
 		swim(true)
 	end
