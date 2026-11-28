@@ -1,5 +1,5 @@
--- Jellyfish: a jellyfish that swims up through marine snow, drawn with
--- Braille dots.
+-- Jellyfish: a jellyfish that swims to the music, drawn with Braille dots.
+-- It strokes on the kicks, but never faster than a real one would.
 
 local p = plugin.register({
 	name = "Jellyfish",
@@ -13,8 +13,12 @@ local sin, cos, exp, sqrt = math.sin, math.cos, math.exp, math.sqrt
 local pi, huge = math.pi, math.huge
 local TAU = 2 * pi
 
+local BANDS = 10
+
 -- Simulation step in seconds. Independent of how often cliamp calls render.
 local TICK = 0.025
+
+local SILENCE_STOP = 0.5 -- s of silence before the jelly stops swimming
 
 -- Colors -----------------------------------------------------------------
 
@@ -111,12 +115,13 @@ local ARM_LEN, ARM_NODES, ARM_FROM = 1.5, 10, 0.16
 
 -- Makes a chain of n nodes, length long in all. It is put in place at the
 -- first move.
-local function new_rope(n, length, angle, index)
+local function new_rope(n, length, angle, band)
 	local r = {
 		n = n,
 		seg = length / (n - 1),
 		angle = angle, -- around the axis of the bell
-		phase = hash(angle * 17 + index, 3) * TAU,
+		band = band,
+		phase = hash(angle * 17 + band, 3) * TAU,
 		fresh = true,
 		x = filled(n, 0),
 		y = filled(n, 0),
@@ -151,7 +156,7 @@ local function new_jelly(seed, size, tentacles, nodes)
 	for i = 1, tentacles do
 		local angle = (i - 0.5) / tentacles * TAU
 		local length = TENTACLE_LEN * (0.8 + 0.4 * hash(seed + i, 2))
-		j.tentacles[i] = new_rope(nodes, length, angle, i)
+		j.tentacles[i] = new_rope(nodes, length, angle, (i - 1) % BANDS + 1)
 	end
 	for i = 1, 4 do
 		local angle = (i - 0.5) / 4 * TAU
@@ -163,7 +168,36 @@ end
 
 local function reset()
 	s = {
-		time = 0, -- s
+		clock = 0, -- s of playback; stands still while paused
+		time = 0, -- s of everything, also pauses
+		loud = 0, -- overall level, smoothed, 0..1
+		playing = false,
+		mute = 0, -- s left in which hits are ignored
+		has_prev = false,
+		last_kick = -huge,
+
+		quiet = SILENCE_STOP, -- s of silence
+
+		-- thump is the pulse of the kicks: it jumps on one and decays right
+		-- away.
+		thump = 0,
+
+		kick_at = -huge,
+		kick_strength = 0,
+
+		-- Range of each band. Starts inverted, so the first frame sets it.
+		band_min = filled(BANDS, 1),
+		band_max = filled(BANDS, 0),
+		level = filled(BANDS, 0), -- each band within its range, smoothed
+		prev = filled(BANDS, 0),
+		typical = 0, -- usual strength of a kick
+		last_bands = filled(BANDS, 0), -- the bands of the previous frame
+		mid_bands = filled(BANDS, 0),
+
+		-- A kick is a rise over bands from..to that tops mean + k * deviation
+		-- of the recent rises, and floor. gap is the least distance between
+		-- two kicks in ticks: 240 a minute.
+		kick = { from = 1, to = 3, k = 2.0, floor = 0.05, gap = 10, mean = 0.03, dev = 0.02, since = 10 },
 
 		-- The camera follows the jelly. Its speed smears the snow.
 		cam_x = 0,
@@ -208,13 +242,13 @@ do
 	local K_PACE = 1 - exp(-0.6 * TICK)
 
 	-- The water: drag per tick, a slow sinking and a current that sways
-	-- the chains.
+	-- the chains, more with the band of each tentacle.
 	local DAMP = 0.92
 	-- Share of the pull of the chain that doesn't turn into speed. Without
 	-- it a lunge flings the tentacles up over the bell.
 	local CALM = 0.8
 	local FALL = 1.6 -- bell radii/s²
-	local SWAY = 0.45
+	local SWAY, SWAY_LOUD = 0.45, 0.9
 
 	local RING_LIFE = 1.8
 
@@ -295,10 +329,10 @@ do
 		end
 	end
 
-	local function move_jelly(j, target)
+	local function move_jelly(j, target, active)
 		local age = s.time - j.stroke_at
 		j.c = squeeze(j, age)
-		local thrust = age < CONTRACT and THRUST * j.peak or 0
+		local thrust = active and age < CONTRACT and THRUST * j.peak or 0
 		j.heading = j.heading + (max(-TILT, min(TILT, target)) - j.heading) * K_HEAD
 		j.ch, j.sh = cos(j.heading), sin(j.heading)
 		j.vx = (j.vx + j.sh * thrust * TICK) * (1 - DRAG * TICK)
@@ -309,7 +343,8 @@ do
 		local size, ch, sh = j.size, j.ch, j.sh
 		for _, r in ipairs(j.tentacles) do
 			local bx, by, bz = bell_point(j, 1, r.angle)
-			move_rope(j, r, j.x + (bx * ch - by * sh) * size, j.y + (bx * sh + by * ch) * size, bz * size, SWAY)
+			move_rope(j, r, j.x + (bx * ch - by * sh) * size, j.y + (bx * sh + by * ch) * size, bz * size,
+				SWAY + SWAY_LOUD * s.level[r.band])
 		end
 		local under = RIM_Y * 0.5
 		for _, r in ipairs(j.arms) do
@@ -319,12 +354,13 @@ do
 		end
 	end
 
-	function swim()
+	-- active is false during a pause: it doesn't stroke, it drifts.
+	function swim(active)
 		local jelly = s.jelly
 		local t = s.time
 		-- It leans a little now and then, and back towards the middle.
 		local lean = 0.3 * sin(t * 0.13) + 0.15 * sin(t * 0.31 + 1) - 0.3 * jelly.x
-		move_jelly(jelly, lean)
+		move_jelly(jelly, lean, active)
 		-- The camera rises at the pace of the jelly and closes in on it, so
 		-- a stroke shows as a lunge but the jelly stays in its place.
 		local x, y = s.cam_x, s.cam_y
@@ -344,15 +380,167 @@ do
 	end
 end
 
--- One tick of the simulation. A real jelly strokes about once a second.
-local STROKE_EVERY = 1.2
+-- Music ------------------------------------------------------------------
 
-local function step()
-	s.time = s.time + TICK
-	if s.time - s.jelly.stroke_at >= STROKE_EVERY then
-		stroke(s.jelly, 0.8)
+-- play runs the ticks of one frame of playback, rest one tick of a pause.
+local play, rest
+
+do
+	-- A real jelly strokes about once a second.
+	local KICK_GAP = 0.9 -- s between two strokes on kicks
+	local IDLE_GAP = 1.7 -- s between strokes when there is music but no kick
+	local IDLE_STRENGTH = 0.55
+
+	local SILENCE = 0.02
+	local MUTE = 0.3 -- s without hits after a break, while the bands rise again
+
+	local HIT_TYPICAL = 0.6 -- strength of a hit as strong as the recent ones
+
+	local BAND_RELAX = 0.08 -- how fast the range of a band closes in, per second
+	local BAND_SPAN = 0.12 -- its least width
+
+	-- Smoothing factor per tick for a rate of r per second.
+	local function per_tick(r)
+		return 1 - exp(-r * TICK)
 	end
-	swim()
+
+	local K_LOUD = per_tick(1.5)
+	local K_LEVEL_UP, K_LEVEL_DOWN = per_tick(12), per_tick(6)
+	local K_THUMP = per_tick(8)
+
+	-- Tracks each band against its own recent range. Returns the overall
+	-- loudness, 0..1.
+	local function track_levels(bands)
+		local lo, hi, level = s.band_min, s.band_max, s.level
+		local loud = 0
+		for i = 1, BANDS do
+			local b = bands[i]
+			hi[i] = max(b, hi[i] - BAND_RELAX * TICK)
+			lo[i] = min(b, lo[i] + BAND_RELAX * TICK)
+			local v = (b - lo[i]) / max(hi[i] - lo[i], BAND_SPAN)
+			local old = level[i]
+			level[i] = old + (v - old) * (v > old and K_LEVEL_UP or K_LEVEL_DOWN)
+			loud = loud + v / BANDS
+		end
+		return loud
+	end
+
+	-- Slow strokes to music without kicks.
+	local function free_strokes()
+		local since = s.time - s.jelly.stroke_at
+		if s.quiet < SILENCE_STOP and since >= IDLE_GAP then
+			stroke(s.jelly, IDLE_STRENGTH)
+		end
+	end
+
+	-- Finds the kicks as rises of the low bands, not as levels, so a loud bass
+	-- line doesn't hide them.
+	local function detect_kicks(bands)
+		local prev = s.prev
+		if s.has_prev then
+			local o = s.kick
+			local rise = 0
+			for i = o.from, o.to do
+				rise = rise + max(0, bands[i] - prev[i])
+			end
+			local over = rise / max(o.mean + o.k * o.dev, o.floor)
+			o.mean = o.mean * 0.92 + rise * 0.08
+			o.dev = o.dev * 0.92 + abs(rise - o.mean) * 0.08
+			local hit = over > 1 and o.since + 1 >= o.gap
+			o.since = hit and 0 or o.since + 1
+			if hit and s.mute <= 0 then
+				-- Rate the hit against the recent ones, or every kick looks
+				-- hard.
+				local usual = s.typical
+				local strength = HIT_TYPICAL
+				if usual > 0 then
+					strength = min(1, HIT_TYPICAL * over / usual)
+					s.typical = usual + (over - usual) * 0.2
+				else
+					s.typical = over
+				end
+				-- A ring of light runs down the bell.
+				s.kick_at, s.kick_strength = s.clock, strength
+				s.thump = max(s.thump, strength)
+				s.last_kick = s.clock
+				if s.time - s.jelly.stroke_at >= KICK_GAP then
+					stroke(s.jelly, 0.6 + 0.4 * strength)
+				end
+			end
+		end
+		s.has_prev = true
+		for i = 1, BANDS do
+			prev[i] = bands[i]
+		end
+	end
+
+	-- cliamp smooths the bands and hands over their state at the end of a
+	-- frame, with a faster attack than release. These are its two rates.
+	local EASE_UP, EASE_DOWN = 34, 10
+
+	-- The bands at share `after` of the way through a frame of span seconds.
+	local function between(bands, after, span)
+		local up = (1 - exp(-EASE_UP * after * span)) / (1 - exp(-EASE_UP * span))
+		local down = (1 - exp(-EASE_DOWN * after * span)) / (1 - exp(-EASE_DOWN * span))
+		local from, mid = s.last_bands, s.mid_bands
+		for i = 1, BANDS do
+			local change = bands[i] - from[i]
+			mid[i] = from[i] + change * (change > 0 and up or down)
+		end
+		return mid
+	end
+
+	-- One tick of playback.
+	local function step(bands)
+		s.loud = s.loud + (track_levels(bands) - s.loud) * K_LOUD
+		s.clock, s.time = s.clock + TICK, s.time + TICK
+		if not s.playing then
+			-- The bands rise out of the break. That is no drum hit.
+			s.has_prev, s.mute, s.playing = false, MUTE, true
+		end
+		s.mute = max(0, s.mute - TICK)
+		s.thump = s.thump - s.thump * K_THUMP
+		detect_kicks(bands)
+		local sum = 0
+		for i = 1, BANDS do
+			sum = sum + bands[i]
+		end
+		s.quiet = sum / BANDS < SILENCE and s.quiet + TICK or 0
+		free_strokes()
+		swim(true)
+	end
+
+	-- The last tick of a frame gets the bands as cliamp gave them, the ticks
+	-- before it get the bands on the way there.
+	function play(bands, steps)
+		local last = s.last_bands
+		if not s.playing then
+			-- Nothing to ease from after a break.
+			for i = 1, BANDS do
+				last[i] = bands[i]
+			end
+		end
+		for i = 1, steps - 1 do
+			step(between(bands, i / steps, steps * TICK))
+		end
+		step(bands)
+		for i = 1, BANDS do
+			last[i] = bands[i]
+		end
+	end
+
+	-- The jelly stops swimming and drifts. Its light fades with the bands.
+	function rest()
+		s.playing = false
+		s.time = s.time + TICK
+		s.thump = s.thump - s.thump * K_THUMP
+		local level = s.level
+		for i = 1, BANDS do
+			level[i] = level[i] - level[i] * K_LEVEL_DOWN
+		end
+		s.loud = s.loud - s.loud * K_LOUD
+		swim(false)
+	end
 end
 
 -- Drawing ----------------------------------------------------------------
@@ -373,6 +561,10 @@ do
 	-- Grid of the bell: points around it and rings from apex to rim.
 	local AROUND, LATITUDES, MERIDIANS = 48, 12, 16
 	local MAX_SNOW = 400
+
+	local EDGE_PUMP = 1.5 -- how much brighter the pulse of the beat makes the lines
+
+	local KICK_RUN = 0.35 -- s the light of a kick takes from the apex to the rim
 	local STREAK = 0.08 -- s of motion the snow is smeared over
 
 	-- Braille bit of each dot in a cell, row by row.
@@ -405,6 +597,7 @@ do
 	-- Per-frame state.
 	local w, h, cols, rows -- panel size in dots and in cells
 	local half_w, mid_y, unit -- where the middle of the bell goes, bell radius in dots
+	local thump
 
 	-- Scratch: the grid of the bell on the panel, and depth towards the
 	-- camera per point, -1 at the back to 1 at the front.
@@ -493,6 +686,7 @@ do
 	local function draw_rope(j, r, ox, oy, k, ramp)
 		local x, y, z = r.x, r.y, r.z
 		local n = r.n
+		local loud = s.level[r.band]
 		local x0, y0
 		for i = 1, n do
 			local lx, ly, lz = x[i] - j.x, y[i] - j.y, z[i]
@@ -500,7 +694,7 @@ do
 			if i > 1 then
 				local along = (i - 1) / (n - 1)
 				local front = (lz * CP - ly * SP) / j.size
-				local level = 4 + floor(1.2 * front + 0.5 - 2.5 * along)
+				local level = 4 + floor(1.2 * front + 1.5 * loud + 0.5 - 2.5 * along)
 				seg(x0, y0, x1, y1, ink(ramp, along, level), level)
 			end
 			x0, y0 = x1, y1
@@ -541,7 +735,7 @@ do
 		local size, c, ch, sh = j.size, j.c, j.ch, j.sh
 		local y = -HEIGHT * 0.35 * (1 + STRETCH * c)
 		local reach = 0.4 * (1 - SQUEEZE * c)
-		local level = 5
+		local level = 5 + floor(2 * s.level[1] + 0.5)
 		for q = 0, 3 do
 			local at = j.spin + (q + 0.5) * pi / 2
 			local mx, mz = reach * cos(at), reach * sin(at)
@@ -585,6 +779,11 @@ do
 			end
 		end
 
+		-- A kick runs a ring of light from the apex down to the rim.
+		local wave = (s.clock - s.kick_at) / KICK_RUN
+		wave = wave >= 0 and wave <= 1.1 and wave
+		local pump = floor(EDGE_PUMP * thump + 0.5)
+
 		-- Tentacles and arms behind the bell are drawn before it, but colors
 		-- go by level anyway, so the order only matters for ties.
 		for _, r in ipairs(j.tentacles) do
@@ -605,13 +804,17 @@ do
 			local rim = row == latitudes
 			if rim or row % 3 == 0 then
 				local f = row / latitudes
-				local base = 3 + (rim and 1 or 0)
+				local lit = wave and abs(f - wave) < 0.7 / latitudes
+				local base = 3 + pump + (rim and 1 or 0)
 				for m = 1, around do
 					local a = row * around + m
 					local b = row * around + m % around + 1
 					local front = (gz[a] + gz[b]) / 2
 					if front > 0 then
 						local level = base + floor(1.5 * front + 0.5)
+						if lit then
+							level = LIT
+						end
 						seg(gx[a], gy[a], gx[b], gy[b], ink(BELL, f, level), level)
 					elseif rim or front > -0.6 then
 						local level = (rim and 2 or 1)
@@ -627,7 +830,7 @@ do
 				local a, b = row * around + m, (row + 1) * around + m
 				local front = (gz[a] + gz[b]) / 2
 				if front > -0.15 then
-					local level = 2 + floor(1.5 * front + 0.5)
+					local level = 2 + pump + floor(1.5 * front + 0.5)
 					seg(gx[a], gy[a], gx[b], gy[b], ink(BELL, (row + 0.5) / latitudes, level), level)
 				end
 			end
@@ -734,6 +937,7 @@ do
 		for i = 1, rows * cols do
 			dots[i], inks[i], levels[i] = 0, 0, -huge
 		end
+		thump = s.thump
 		draw_snow()
 		draw_rings()
 		draw_jelly(s.jelly)
@@ -758,19 +962,24 @@ function p:init()
 	last_at, last_frame, backlog, dirty = nil, nil, 0, true
 end
 
-function p:render(_, frame, rows, cols)
+function p:render(bands, frame, rows, cols)
 	rows, cols = floor(rows), floor(cols)
 	if rows < 1 or cols < 1 then
 		return ""
 	end
 
 	local now = os.clock() -- wall time in cliamp's Lua VM
-	if frame ~= last_frame then
+	local state = cliamp.player.state()
+	if state == "stopped" then
+		s.playing, last_at = false, nil
+	elseif state == "paused" or frame ~= last_frame then
 		-- cliamp also renders between its ticks, on a key press for
-		-- example. Only a new frame number is a new frame.
+		-- example. The bands are only new when the frame number is. A pause
+		-- holds the frame number.
 		local dt = last_at and now - last_at or FRAME
 		if dt <= 0 or dt > MAX_GAP then
 			dt = FRAME
+			s.playing = false
 		end
 		last_at, last_frame = now, frame
 		backlog = backlog + dt
@@ -779,8 +988,12 @@ function p:render(_, frame, rows, cols)
 		if backlog > TICK then
 			backlog = 0
 		end
-		for _ = 1, steps do
-			step()
+		if state == "paused" then
+			for _ = 1, steps do
+				rest()
+			end
+		elseif steps > 0 then
+			play(bands, steps)
 		end
 		dirty = dirty or steps > 0
 	end
