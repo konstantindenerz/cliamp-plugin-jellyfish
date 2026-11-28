@@ -1,7 +1,7 @@
 -- Jellyfish: a jellyfish that swims to the music, drawn with Braille dots.
 -- It strokes on the beat, but never faster than a real one would, so on fast
 -- music it strokes every second or fourth beat and the beats in between go
--- into its light.
+-- into its light. Kick, snare and hi-hat each light a different part of it.
 
 local p = plugin.register({
 	name = "Jellyfish",
@@ -31,7 +31,7 @@ local RESET = "\27[0m"
 -- between two colors: the bell from its top to its rim, a tentacle from its
 -- root to its tip. Levels 1 to 6 go from faint to full, LIT is lightened
 -- towards white. A cell keeps the color of the brightest dot drawn into it.
-local BELL, CORE, ARM, TENTACLE, SNOW = 1, 2, 3, 4, 5
+local BELL, CORE, ARM, TENTACLE, SNOW, HOT = 1, 2, 3, 4, 5, 6
 local STEPS, LIT = 8, 7
 local RAMP = STEPS * LIT
 
@@ -48,6 +48,7 @@ do
 		rim = { 0x9a, 0x6b, 0xff },
 		core = { 0xff, 0x5f, 0xa8 },
 		tentacle = { 0xc4, 0xf4, 0xff },
+		hot = { 0xf4, 0xfd, 0xff },
 	}
 
 	-- Ends of each ramp.
@@ -57,6 +58,7 @@ do
 		[ARM] = { "core", "rim" },
 		[TENTACLE] = { "tentacle", "rim" },
 		[SNOW] = { "tentacle", "top" },
+		[HOT] = { "hot", "hot" },
 	}
 
 	local function fg(c, level)
@@ -201,26 +203,32 @@ local function reset()
 
 		quiet = SILENCE_STOP, -- s of silence
 
-		-- thump is the pulse of the beat: it jumps on a kick and decays right
-		-- away. predicted_at is the last beat that came from the tempo
-		-- instead of a kick.
+		-- thump is the pulse of the beat and snap that of the snare: both
+		-- jump on a hit and decay right away. predicted_at is the last beat
+		-- that came from the tempo instead of a kick.
 		thump = 0,
+		snap = 0,
 		predicted_at = -huge,
 		beat_phase = 0,
 
 		kick_at = -huge,
 		kick_strength = 0,
+		snare_at = -huge,
+		snare_side = 0,
+		hat_count = 0,
+		hat_at = -huge,
+		hat_strength = 0,
 
 		-- Range of each band. Starts inverted, so the first frame sets it.
 		band_min = filled(BANDS, 1),
 		band_max = filled(BANDS, 0),
 		level = filled(BANDS, 0), -- each band within its range, smoothed
 		prev = filled(BANDS, 0),
-		typical = 0, -- usual strength of a kick
+		typical = { 0, 0, 0 }, -- usual hit strength per drum
 		last_bands = filled(BANDS, 0), -- the bands of the previous frame
 		mid_bands = filled(BANDS, 0),
 
-		-- Lows, mids and highs. A hit is a rise over bands from..to that
+		-- Kick, snare, hi-hat. A hit is a rise over bands from..to that
 		-- tops mean + k * deviation of the recent rises, and floor. gap is
 		-- the least distance between two hits in ticks: 240 kicks a minute.
 		onsets = {
@@ -458,6 +466,7 @@ do
 	local BEAT_THUMP = 0.7 -- its thump at full confidence
 
 	local HIT_TYPICAL = 0.6 -- strength of a hit as strong as the recent ones
+	local HAT_WAIT = 2 -- no hi-hat within this many ticks of a snare
 
 	local BAND_RELAX = 0.08 -- how fast the range of a band closes in, per second
 	local BAND_SPAN = 0.12 -- its least width
@@ -470,7 +479,7 @@ do
 	local K_LOUD = per_tick(1.5)
 	local K_LEVEL_UP, K_LEVEL_DOWN = per_tick(12), per_tick(6)
 	local K_SLOW = per_tick(0.15)
-	local K_THUMP = per_tick(8)
+	local K_THUMP, K_SNAP = per_tick(8), per_tick(11)
 
 	-- Tracks each band against its own recent range. Returns the overall
 	-- loudness, 0..1.
@@ -732,8 +741,8 @@ do
 		end
 	end
 
-	-- Finds the kicks as rises, not levels, so a loud bass line doesn't hide
-	-- them.
+	-- Finds kick, snare and hi-hat as rises, not levels, so a loud bass line
+	-- doesn't hide the kicks.
 	local function detect_hits(bands)
 		local prev = s.prev
 		local flux = 0
@@ -750,26 +759,47 @@ do
 				o.mean = o.mean * 0.92 + rise * 0.08
 				o.dev = o.dev * 0.92 + abs(rise - o.mean) * 0.08
 			end
-			local kick = onsets[1]
-			local hit = kick.over > 1 and kick.since + 1 >= kick.gap
-			kick.since = hit and 0 or kick.since + 1
-			if hit and s.mute <= 0 then
-				-- Rate the hit against the recent ones, or every kick looks
-				-- hard.
-				local usual = s.typical
-				local strength = HIT_TYPICAL
-				if usual > 0 then
-					strength = min(1, HIT_TYPICAL * kick.over / usual)
-					s.typical = usual + (kick.over - usual) * 0.2
-				else
-					s.typical = kick.over
+			local kick, snare, hat = onsets[1], onsets[2], onsets[3]
+			for part, o in ipairs(onsets) do
+				local hit = o.over > 1 and o.since + 1 >= o.gap
+				if o == hat then
+					-- A snare is noise from the mids up, so highs that rise
+					-- right after one are not a hi-hat.
+					hit = hit and snare.since > HAT_WAIT
 				end
-				-- A ring of light runs down the bell.
-				s.kick_at, s.kick_strength = s.clock, strength
-				thump(strength)
-				s.last_kick = s.clock
-				if s.confidence < 0.5 and s.time - s.jelly.stroke_at >= KICK_GAP then
-					stroke(s.jelly, 0.6 + 0.4 * strength)
+				o.since = hit and 0 or o.since + 1
+				if hit and s.mute <= 0 then
+					-- Rate the hit against the recent ones, or every kick
+					-- looks hard.
+					local usual = s.typical[part]
+					local strength = HIT_TYPICAL
+					if usual > 0 then
+						strength = min(1, HIT_TYPICAL * o.over / usual)
+						s.typical[part] = usual + (o.over - usual) * 0.2
+					else
+						s.typical[part] = o.over
+					end
+					if o == kick then
+						-- A ring of light runs down the bell.
+						s.kick_at, s.kick_strength = s.clock, strength
+						thump(strength)
+						s.last_kick = s.clock
+						if s.confidence < 0.5 and s.time - s.jelly.stroke_at >= KICK_GAP then
+							stroke(s.jelly, 0.6 + 0.4 * strength)
+						end
+					elseif o == snare then
+						-- Light runs down the tentacles, one half of them at
+						-- a time.
+						s.snare_at, s.snare_side = s.clock, 1 - s.snare_side
+						s.snap = max(s.snap, strength)
+						-- Sometimes the highs of a snare rise a tick before
+						-- its mids. Take that hi-hat back.
+						if s.clock - s.hat_at < (HAT_WAIT + 0.5) * TICK then
+							s.hat_count, s.hat_at = s.hat_count - 1, -huge
+						end
+					else
+						s.hat_count, s.hat_at, s.hat_strength = s.hat_count + 1, s.clock, strength
+					end
 				end
 			end
 		end
@@ -806,7 +836,7 @@ do
 			s.has_prev, s.mute, s.playing = false, MUTE, true
 		end
 		s.mute = max(0, s.mute - TICK)
-		s.thump = s.thump - s.thump * K_THUMP
+		s.thump, s.snap = s.thump - s.thump * K_THUMP, s.snap - s.snap * K_SNAP
 		detect_hits(bands)
 		predict_beat()
 		s.since_tempo = s.since_tempo + 1
@@ -847,7 +877,7 @@ do
 	function rest()
 		s.playing = false
 		s.time = s.time + TICK
-		s.thump = s.thump - s.thump * K_THUMP
+		s.thump, s.snap = s.thump - s.thump * K_THUMP, s.snap - s.snap * K_SNAP
 		local level = s.level
 		for i = 1, BANDS do
 			level[i] = level[i] - level[i] * K_LEVEL_DOWN
@@ -874,11 +904,14 @@ do
 
 	-- Grid of the bell: points around it and rings from apex to rim.
 	local AROUND, LATITUDES, MERIDIANS = 48, 12, 16
+	local GLITTER = 420
 	local MAX_SNOW = 400
 
 	local EDGE_PUMP = 1.5 -- how much brighter the pulse of the beat makes the lines
 
 	local KICK_RUN = 0.35 -- s the light of a kick takes from the apex to the rim
+	local SNARE_RUN = 0.7 -- and that of a snare down a tentacle
+	local FLASH = 0.15 -- s a hi-hat lights the glitter
 	local STREAK = 0.08 -- s of motion the snow is smeared over
 
 	-- Braille bit of each dot in a cell, row by row.
@@ -893,7 +926,11 @@ do
 		end
 	end
 
-	-- Fixed places of the snow in the water.
+	-- Fixed places of the glitter on the bell and of the snow in the water.
+	local glitter_f, glitter_a = {}, {}
+	for g = 1, GLITTER do
+		glitter_f[g], glitter_a[g] = sqrt(hash(g, 30)) * 0.95, hash(g, 31) * TAU
+	end
 	local snow_u, snow_v, snow_d, snow_big = {}, {}, {}, {}
 	for i = 1, MAX_SNOW do
 		snow_u[i], snow_v[i] = hash(i, 32), hash(i, 33)
@@ -911,7 +948,7 @@ do
 	-- Per-frame state.
 	local w, h, cols, rows -- panel size in dots and in cells
 	local half_w, mid_y, unit -- where the middle of the bell goes, bell radius in dots
-	local thump
+	local thump, snap
 
 	-- Scratch: the grid of the bell on the panel, and depth towards the
 	-- camera per point, -1 at the back to 1 at the front.
@@ -997,7 +1034,7 @@ do
 
 	-- Draws a chain as a line through its nodes, ox, oy the middle of its
 	-- jelly on the panel, k dots per bell radius.
-	local function draw_rope(j, r, ox, oy, k, ramp)
+	local function draw_rope(j, r, ox, oy, k, ramp, lit_at)
 		local x, y, z = r.x, r.y, r.z
 		local n = r.n
 		local loud = s.level[r.band]
@@ -1009,7 +1046,11 @@ do
 				local along = (i - 1) / (n - 1)
 				local front = (lz * CP - ly * SP) / j.size
 				local level = 4 + floor(1.2 * front + 1.5 * loud + 0.5 - 2.5 * along)
-				seg(x0, y0, x1, y1, ink(ramp, along, level), level)
+				local color = ink(ramp, along, level)
+				if lit_at and abs(along - lit_at) < 0.08 then
+					color, level = ink(HOT, 0, LIT), LIT
+				end
+				seg(x0, y0, x1, y1, color, level)
 			end
 			x0, y0 = x1, y1
 		end
@@ -1100,9 +1141,12 @@ do
 
 		-- Tentacles and arms behind the bell are drawn before it, but colors
 		-- go by level anyway, so the order only matters for ties.
-		for _, r in ipairs(j.tentacles) do
+		local snare = snap > 0.1 and (s.clock - s.snare_at) / SNARE_RUN
+		snare = snare and snare >= 0 and snare <= 1.1 and snare
+		for i, r in ipairs(j.tentacles) do
 			if not r.fresh then
-				draw_rope(j, r, ox, oy, k, TENTACLE)
+				local lit = snare and i % 2 == s.snare_side and snare
+				draw_rope(j, r, ox, oy, k, TENTACLE, lit or nil)
 			end
 		end
 		for _, r in ipairs(j.arms) do
@@ -1149,6 +1193,28 @@ do
 				end
 			end
 		end
+
+		-- Glitter: dots on the front of the bell that come and go, faster
+		-- and more of them with the highs. A hi-hat lights them up.
+		local highs = (s.level[8] + s.level[9] + s.level[10]) / 3
+		local flash = s.clock - s.hat_at < FLASH and s.hat_strength or 0
+		local share = 0.3 + 0.4 * highs
+		local turn = floor(s.time * 7) + s.hat_count * 13
+		for g = 1, GLITTER do
+			if hash(g + turn * 0.731, 36) < share then
+				local f = glitter_f[g]
+				local bx, by, bz = bell_point(j, f, glitter_a[g])
+				local wx, wy, wz = (bx * ch - by * sh) * size, (bx * sh + by * ch) * size, bz * size
+				if wz * CP - wy * SP > 0 then
+					local x, y = ox + wx * k, oy + (wy * CP + wz * SP) * k
+					if hash(g, 37 + s.hat_count % 5) < flash * 0.5 then
+						dot(x, y, ink(HOT, 0, LIT), LIT)
+					else
+						dot(x, y, ink(BELL, f, 3 + pump), 3 + pump)
+					end
+				end
+			end
+		end
 	end
 
 	-- The rings of water the strokes leave behind: dotted ellipses that
@@ -1185,12 +1251,17 @@ do
 		local n = floor(min(MAX_SNOW, cols * rows / 10))
 		local pad = 4
 		local tw, th = w + 2 * pad, h + 2 * pad
+		local flash = s.clock - s.hat_at < FLASH and 1 or 0
 		for i = 1, n do
 			local d = snow_d[i]
 			local k = unit * d
 			local x = (snow_u[i] * tw - s.cam_x * k) % tw - pad
 			local y = (snow_v[i] * th - s.cam_y * k + s.time * 0.06 * k) % th - pad
 			local level = 1 + floor(d * 2.5)
+			local twinkle = flash > 0 and hash(i, s.hat_count % 17 + 40) < 0.1
+			if twinkle then
+				level = level + 2
+			end
 			local color = ink(SNOW, snow_u[i], level)
 			if snow_big[i] then
 				dot(x - 1, y, color, level)
@@ -1251,7 +1322,7 @@ do
 		for i = 1, rows * cols do
 			dots[i], inks[i], levels[i] = 0, 0, -huge
 		end
-		thump = s.thump
+		thump, snap = s.thump, s.snap
 		draw_snow()
 		draw_rings()
 		draw_jelly(s.jelly)
