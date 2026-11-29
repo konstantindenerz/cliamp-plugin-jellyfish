@@ -1310,6 +1310,7 @@ end
 -- Drawing ----------------------------------------------------------------
 
 local draw, resize
+local lod = 1 -- level of detail: 1 draws everything, higher numbers less
 
 do
 	-- The camera looks down on the jelly a little, so the rings of the bell
@@ -1322,9 +1323,12 @@ do
 	local TALL, FLAT = 4.1, 2
 	local WIDE = 3.4 -- and wide, at least
 
-	-- Grid of the bell: points around it and rings from apex to rim.
-	local AROUND, LATITUDES, MERIDIANS = 48, 12, 16
-	local GLITTER = 420
+	-- Grid of the bell, by lod: points around it and rings from apex to rim.
+	local AROUND = { 48, 40, 32, 24 }
+	local LATITUDES = { 12, 10, 8, 7 }
+	local MERIDIANS = { 16, 10, 8, 8 }
+	local GLITTER = { 420, 320, 220, 120 }
+	local SNOW_SHARE = { 1, 0.75, 0.5, 0.3 }
 	local MAX_SNOW = 400
 
 	-- What the pulse of the beat does: brighter lines and more glow.
@@ -1352,7 +1356,7 @@ do
 
 	-- Fixed places of the glitter on the bell and of the snow in the water.
 	local glitter_f, glitter_a = {}, {}
-	for g = 1, GLITTER do
+	for g = 1, GLITTER[1] do
 		glitter_f[g], glitter_a[g] = sqrt(hash(g, 30)) * 0.95, hash(g, 31) * TAU
 	end
 	local snow_u, snow_v, snow_d, snow_big = {}, {}, {}, {}
@@ -1592,7 +1596,7 @@ do
 		local bloom = s.drop > 0.3
 		local ramp = j.ramp == BELL and bloom and BLOOM or j.ramp
 		local ch, sh = j.ch, j.sh
-		local around, latitudes = AROUND, LATITUDES
+		local around, latitudes = AROUND[lod], LATITUDES[lod]
 		local hero = j == s.hero
 		if not hero then
 			around, latitudes = floor(around / 2), floor(latitudes / 2)
@@ -1670,7 +1674,7 @@ do
 			end
 		end
 		-- Radial canals from the apex to the rim, on the front.
-		local every = max(1, floor(around / MERIDIANS))
+		local every = max(1, floor(around / MERIDIANS[lod]))
 		for m = 1, around, every do
 			for row = 0, latitudes - 1 do
 				local a, b = row * around + m, (row + 1) * around + m
@@ -1691,7 +1695,7 @@ do
 		local flash = s.clock - s.hat_at < FLASH and s.hat_strength or 0
 		local share = 0.3 + 0.4 * highs
 		local turn = floor(s.time * 7) + s.hat_count * 13
-		for g = 1, GLITTER do
+		for g = 1, GLITTER[lod] do
 			if hash(g + turn * 0.731, 36) < share then
 				local f = glitter_f[g]
 				local bx, by, bz = bell_point(j, f, glitter_a[g])
@@ -1739,7 +1743,7 @@ do
 	-- Marine snow: specks at different depths that drift down and slide by
 	-- as the camera moves. Fast moves smear them.
 	local function draw_snow()
-		local n = floor(min(MAX_SNOW, cols * rows / 10))
+		local n = floor(min(MAX_SNOW, cols * rows / 10) * SNOW_SHARE[lod])
 		local pad = 4
 		local tw, th = w + 2 * pad, h + 2 * pad
 		local flash = s.clock - s.hat_at < FLASH and 1 or 0
@@ -1851,9 +1855,15 @@ local MAX_GAP = 0.25 -- a longer wait than this is a break, not a slow frame
 local MAX_STEPS = 4
 local DRAW_GAP = 0.04 -- s between two draws
 
+-- cliamp gives render 50 ms and keeps the old frame if it takes longer. Two
+-- draws in a row slower than SLOW drop a level of detail, a draw faster than
+-- SWIFT brings one back.
+local SLOW, SWIFT = 0.03, 0.012
+local MAX_LOD = 4
+
 local last_at, last_frame, backlog = nil, nil, 0
 local text, text_rows, text_cols -- the last frame drawn, and its size
-local dirty, drawn_at = true, 0
+local dirty, drawing, drawn_at, slow_draws = true, false, 0, 0
 
 function p:init()
 	reset()
@@ -1906,7 +1916,19 @@ function p:render(bands, frame, rows, cols)
 	end
 	-- cliamp shows 20 frames a second, so drawing more often is wasted.
 	if not text or dirty and now - drawn_at > DRAW_GAP then
+		if drawing then
+			lod = min(MAX_LOD, lod + 1) -- cliamp cut the last draw off
+		end
+		drawing = true
 		text = draw()
+		drawing = false
+		local took = os.clock() - now
+		slow_draws = took > SLOW and slow_draws + 1 or 0
+		if slow_draws > 1 and lod < MAX_LOD then
+			lod, slow_draws = lod + 1, 0
+		elseif took < SWIFT and lod > 1 then
+			lod = lod - 1
+		end
 		dirty, drawn_at = false, now
 	end
 	return text
