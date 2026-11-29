@@ -31,7 +31,7 @@ local RESET = "\27[0m"
 -- between two colors: the bell from its top to its rim, a tentacle from its
 -- root to its tip. Levels 1 to 6 go from faint to full, LIT is lightened
 -- towards white. A cell keeps the color of the brightest dot drawn into it.
-local BELL, CORE, ARM, TENTACLE, SNOW, HOT = 1, 2, 3, 4, 5, 6
+local BELL, BLOOM, CORE, ARM, TENTACLE, SNOW, HOT = 1, 2, 3, 4, 5, 6, 7
 local STEPS, LIT = 8, 7
 local RAMP = STEPS * LIT
 
@@ -39,8 +39,9 @@ local COLOR = {} -- escape sequence per color
 
 -- The glow behind the bell is a background color per cell, mixed from two
 -- amounts: the glow of the bell and the pink of its core. GLOW[a * (CORE_LEVELS
--- + 1) + b] has a of GLOW_LEVELS and b of CORE_LEVELS.
-local GLOW = {}
+-- + 1) + b] has a of GLOW_LEVELS and b of CORE_LEVELS, GLOW_BLOOM the same in
+-- the drop color.
+local GLOW, GLOW_BLOOM = {}, {}
 local GLOW_LEVELS, CORE_LEVELS = 12, 6
 
 do
@@ -56,11 +57,13 @@ do
 		core = { 0xff, 0x5f, 0xa8 },
 		tentacle = { 0xc4, 0xf4, 0xff },
 		hot = { 0xf4, 0xfd, 0xff },
+		drop = { 0x6d, 0xff, 0xc8 },
 	}
 
 	-- Ends of each ramp.
 	local ENDS = {
 		[BELL] = { "top", "rim" },
+		[BLOOM] = { "drop", "core" },
 		[CORE] = { "core", "rim" },
 		[ARM] = { "core", "rim" },
 		[TENTACLE] = { "tentacle", "rim" },
@@ -102,6 +105,7 @@ do
 			local key = a * (CORE_LEVELS + 1) + b
 			local share_a, share_b = GLOW_MAX * a / GLOW_LEVELS, CORE_MAX * b / CORE_LEVELS
 			GLOW[key] = key == 0 and "\27[49m" or mix(PALETTE.rim, share_a, share_b)
+			GLOW_BLOOM[key] = key == 0 and "\27[49m" or mix(PALETTE.drop, share_a, share_b)
 		end
 	end
 end
@@ -224,6 +228,13 @@ local function reset()
 		avg_all = 0,
 		calm = false,
 
+		-- Drops: a short energy average against a long one.
+		energy_fast = 0,
+		energy_slow = 0,
+		drop_at = -huge,
+		drop = 0, -- envelope, 0..1
+		burst = 0, -- strokes left of the drop
+		heard = 0, -- s of sound since the last silence
 		quiet = SILENCE_STOP, -- s of silence
 
 		-- thump is the pulse of the beat and snap that of the snare: both
@@ -479,9 +490,18 @@ do
 	local LEAST_GAP = 0.5 -- s between strokes on the beat, when the beat was just re-read
 	local IDLE_GAP = 1.7 -- s between strokes when there is music but no beat
 	local IDLE_STRENGTH = 0.55
+	local BURST, BURST_GAP = 2, 0.42 -- extra strokes of a drop
 
+	-- A drop: the short energy average jumps above the long one.
+	local DROP_RATIO = 1.5
+	local DROP_FLOOR = 0.12
+	local DROP_GAP = 8.0 -- s between drops
+	local DROP_WARMUP = 4.0 -- s of music before a drop counts
 	local SILENCE = 0.02
 	local MUTE = 0.3 -- s without hits after a break, while the bands rise again
+	local DROP_RISE = 0.15
+	local DROP_FADE = 0.8
+	local DROP_LIFE = 3
 
 	-- A predicted beat fires LEAD seconds early, because the bands lag the
 	-- sound.
@@ -501,7 +521,7 @@ do
 
 	local K_LOUD = per_tick(1.5)
 	local K_LEVEL_UP, K_LEVEL_DOWN = per_tick(12), per_tick(6)
-	local K_SLOW = per_tick(0.15)
+	local K_FAST, K_SLOW = per_tick(4.0), per_tick(0.15)
 	local K_THUMP, K_SNAP = per_tick(8), per_tick(11)
 
 	-- Tracks each band against its own recent range. Returns the overall
@@ -755,11 +775,14 @@ do
 		s.beat_phase = phase
 	end
 
-	-- Slow strokes to music without a beat. On kicks it strokes in
-	-- detect_hits.
+	-- Strokes without a beat: on kicks while the tempo is unsure, slow ones
+	-- to music without drums, and the burst of a drop.
 	local function free_strokes()
 		local since = s.time - s.jelly.stroke_at
-		if s.confidence < 0.5 and s.quiet < SILENCE_STOP and since >= IDLE_GAP then
+		if s.burst > 0 and since >= BURST_GAP then
+			s.burst = s.burst - 1
+			stroke(s.jelly, 1)
+		elseif s.confidence < 0.5 and s.quiet < SILENCE_STOP and since >= IDLE_GAP then
 			stroke(s.jelly, IDLE_STRENGTH)
 		end
 	end
@@ -834,6 +857,38 @@ do
 		s.flux[s.flux_head] = flux
 	end
 
+	-- Finds drops in the raw energy. A drop makes the jelly bloom.
+	local function detect_drop(energy)
+		if energy < SILENCE then
+			s.heard = 0
+			s.quiet = s.quiet + TICK
+		else
+			s.quiet = 0
+			if s.heard == 0 then
+				-- A track that starts out of silence is no drop.
+				s.energy_fast, s.energy_slow = energy, energy
+			end
+			s.heard = s.heard + TICK
+		end
+		s.energy_fast = s.energy_fast + (energy - s.energy_fast) * K_FAST
+		-- During warm-up the long average follows as fast as the short one.
+		s.energy_slow = s.energy_slow + (energy - s.energy_slow) * (s.heard < DROP_WARMUP and K_FAST or K_SLOW)
+		local jump = s.energy_fast > DROP_RATIO * s.energy_slow and s.energy_fast > DROP_FLOOR
+		if jump and s.heard >= DROP_WARMUP and s.clock - s.drop_at > DROP_GAP then
+			s.drop_at = s.clock
+			s.burst = BURST
+			stroke(s.jelly, 1)
+		end
+		local age = s.clock - s.drop_at
+		if age < 0 or age > DROP_LIFE then
+			s.drop = 0
+		elseif age < DROP_RISE then
+			s.drop = age / DROP_RISE
+		else
+			s.drop = exp(-(age - DROP_RISE) / DROP_FADE)
+		end
+	end
+
 	-- cliamp smooths the bands and hands over their state at the end of a
 	-- frame, with a faster attack than release. These are its two rates.
 	local EASE_UP, EASE_DOWN = 34, 10
@@ -871,7 +926,7 @@ do
 		for i = 1, BANDS do
 			sum = sum + bands[i]
 		end
-		s.quiet = sum / BANDS < SILENCE and s.quiet + TICK or 0
+		detect_drop(sum / BANDS)
 		update_calm((bands[BANDS - 2] + bands[BANDS - 1] + bands[BANDS]) / 3, sum / BANDS)
 		free_strokes()
 		swim(true)
@@ -1149,11 +1204,14 @@ do
 
 	-- Four horseshoes inside the bell, around its axis, the way a moon jelly
 	-- has them. Their glow is the pink in the middle.
-	local function draw_core(j, ox, oy, k)
+	local function draw_core(j, ox, oy, k, bloom)
 		local size, c, ch, sh = j.size, j.c, j.ch, j.sh
 		local y = -HEIGHT * 0.35 * (1 + STRETCH * c)
 		local reach = 0.4 * (1 - SQUEEZE * c)
 		local level = 5 + floor(2 * s.level[1] + 0.5)
+		if bloom then
+			level = LIT
+		end
 		for q = 0, 3 do
 			local at = j.spin + (q + 0.5) * pi / 2
 			local mx, mz = reach * cos(at), reach * sin(at)
@@ -1187,6 +1245,8 @@ do
 		if ox < -reach or ox > w + reach or oy < -reach or oy > h + reach then
 			return
 		end
+		local bloom = s.drop > 0.3
+		local ramp = bloom and BLOOM or BELL
 		local ch, sh = j.ch, j.sh
 		local around, latitudes = AROUND, LATITUDES
 
@@ -1231,7 +1291,7 @@ do
 				draw_arm(j, r, ox, oy, k, ARM)
 			end
 		end
-		draw_core(j, ox, oy, k)
+		draw_core(j, ox, oy, k, bloom)
 
 		-- Every third ring of the grid, and the rim. Their back half is
 		-- faint, so the front reads as glass in front of it.
@@ -1250,10 +1310,10 @@ do
 						if lit then
 							level = LIT
 						end
-						seg(gx[a], gy[a], gx[b], gy[b], ink(BELL, f, level), level)
+						seg(gx[a], gy[a], gx[b], gy[b], ink(ramp, f, level), level)
 					elseif rim or front > -0.6 then
 						local level = (rim and 2 or 1)
-						seg(gx[a], gy[a], gx[b], gy[b], ink(BELL, f, level), level)
+						seg(gx[a], gy[a], gx[b], gy[b], ink(ramp, f, level), level)
 					end
 				end
 			end
@@ -1266,7 +1326,7 @@ do
 				local front = (gz[a] + gz[b]) / 2
 				if front > -0.15 then
 					local level = 2 + pump + floor(1.5 * front + 0.5)
-					seg(gx[a], gy[a], gx[b], gy[b], ink(BELL, (row + 0.5) / latitudes, level), level)
+					seg(gx[a], gy[a], gx[b], gy[b], ink(ramp, (row + 0.5) / latitudes, level), level)
 				end
 			end
 		end
@@ -1287,7 +1347,7 @@ do
 					if hash(g, 37 + s.hat_count % 5) < flash * 0.5 then
 						dot(x, y, ink(HOT, 0, LIT), LIT)
 					else
-						dot(x, y, ink(BELL, f, 3 + pump), 3 + pump)
+						dot(x, y, ink(ramp, f, 3 + pump), 3 + pump)
 					end
 				end
 			end
@@ -1360,6 +1420,8 @@ do
 	-- joined in chunks because the Lua stack limits how many strings one
 	-- concat takes.
 	local function encode()
+		local bloom = s.drop > 0.3
+		local ramp = bloom and GLOW_BLOOM or GLOW
 		local gain = 1 + GLOW_PUMP * thump
 		local n, c, d, joined = 0, 0, 0, 0
 		for row = 1, rows do
@@ -1372,7 +1434,7 @@ do
 				local key = a * (CORE_LEVELS + 1) + b
 				if key ~= lit then
 					n = n + 1
-					out[n] = GLOW[key]
+					out[n] = ramp[key]
 					lit = key
 				end
 				local mask = dots[c]
