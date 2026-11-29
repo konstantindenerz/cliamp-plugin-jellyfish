@@ -37,10 +37,17 @@ local RAMP = STEPS * LIT
 
 local COLOR = {} -- escape sequence per color
 
+-- The glow behind the bell is a background color per cell, mixed from two
+-- amounts: the glow of the bell and the pink of its core. GLOW[a * (CORE_LEVELS
+-- + 1) + b] has a of GLOW_LEVELS and b of CORE_LEVELS.
+local GLOW = {}
+local GLOW_LEVELS, CORE_LEVELS = 12, 6
+
 do
 	-- Shades from faint to full, as the share of the color. The background
 	-- is taken to be black.
 	local SHADES = { 0.16, 0.28, 0.42, 0.6, 0.8, 1 }
+	local GLOW_MAX, CORE_MAX = 0.4, 0.45
 
 	-- Sampled from the video the plugin is based on.
 	local PALETTE = {
@@ -79,6 +86,22 @@ do
 			for level = 1, LIT do
 				COLOR[(ramp - 1) * RAMP + step * LIT + level] = fg(c, level)
 			end
+		end
+	end
+
+	local function mix(tint, a, b)
+		local core = PALETTE.core
+		local ch = {}
+		for i = 1, 3 do
+			ch[i] = max(0, min(255, floor(tint[i] * a + core[i] * b + 0.5)))
+		end
+		return string.format("\27[48;2;%d;%d;%dm", ch[1], ch[2], ch[3])
+	end
+	for a = 0, GLOW_LEVELS do
+		for b = 0, CORE_LEVELS do
+			local key = a * (CORE_LEVELS + 1) + b
+			local share_a, share_b = GLOW_MAX * a / GLOW_LEVELS, CORE_MAX * b / CORE_LEVELS
+			GLOW[key] = key == 0 and "\27[49m" or mix(PALETTE.rim, share_a, share_b)
 		end
 	end
 end
@@ -907,7 +930,11 @@ do
 	local GLITTER = 420
 	local MAX_SNOW = 400
 
-	local EDGE_PUMP = 1.5 -- how much brighter the pulse of the beat makes the lines
+	-- What the pulse of the beat does: brighter lines and more glow.
+	local EDGE_PUMP = 1.5
+	local GLOW_PUMP = 0.8
+	local GLOW_RING = 0.12 -- glow one ring of the bell adds
+	local CORE_GLOW = 0.5
 
 	local KICK_RUN = 0.35 -- s the light of a kick takes from the apex to the rim
 	local SNARE_RUN = 0.7 -- and that of a snare down a tentacle
@@ -938,8 +965,10 @@ do
 		snow_big[i] = hash(i, 35) < 0.04
 	end
 
-	-- Per cell: its dots, its color and the level of that color.
-	local dots, inks, levels = {}, {}, {}
+	-- Per cell: its dots, its color and the level of that color. glow and
+	-- pink are the background of each row as difference arrays, with one
+	-- entry more than the row has cells.
+	local dots, inks, levels, glow, pink = {}, {}, {}, {}, {}
 	-- Lookup from dot column x and dot row y to the cell and the dot in it.
 	local cell_x, dot_x, cell_y, dot_y = {}, {}, {}, {}
 	local out, chunks = {}, {}
@@ -953,6 +982,7 @@ do
 	-- Scratch: the grid of the bell on the panel, and depth towards the
 	-- camera per point, -1 at the back to 1 at the front.
 	local gx, gy, gz = {}, {}, {}
+	local px, py = {}, {}
 
 	function resize(lines, columns)
 		cols, rows, w, h = columns, lines, columns * 2, lines * 4
@@ -1032,6 +1062,39 @@ do
 		return (ramp - 1) * RAMP + floor(max(0, min(1, f)) * (STEPS - 1) + 0.5) * LIT + max(1, min(LIT, level))
 	end
 
+	-- Adds amount of glow to buf in the cells under the polygon in px, py
+	-- (in dots). It is scanned row by row, so it has to be about convex.
+	local function fill(buf, n, amount)
+		if n < 3 then
+			return
+		end
+		local top, foot = huge, -huge
+		for k = 1, n do
+			top, foot = min(top, py[k]), max(foot, py[k])
+		end
+		top, foot = top / 4, foot / 4
+		for row = max(0, floor(top + 0.5)), min(rows - 1, floor(foot - 0.5)) do
+			local y = (row + 0.5) * 4
+			local left, right = huge, -huge
+			local from_x, from_y = px[n], py[n]
+			for k = 1, n do
+				local to_x, to_y = px[k], py[k]
+				if (from_y <= y) ~= (to_y <= y) then
+					local x = from_x + (to_x - from_x) * (y - from_y) / (to_y - from_y)
+					left, right = min(left, x), max(right, x)
+				end
+				from_x, from_y = to_x, to_y
+			end
+			local first, last = max(0, floor(left / 2 + 0.5)), min(cols - 1, floor(right / 2 - 0.5))
+			if first <= last then
+				local at = row * (cols + 1) + first + 1
+				buf[at] = buf[at] + amount
+				at = at + last - first + 1
+				buf[at] = buf[at] - amount
+			end
+		end
+	end
+
 	-- Draws a chain as a line through its nodes, ox, oy the middle of its
 	-- jelly on the panel, k dots per bell radius.
 	local function draw_rope(j, r, ox, oy, k, ramp, lit_at)
@@ -1085,7 +1148,7 @@ do
 	end
 
 	-- Four horseshoes inside the bell, around its axis, the way a moon jelly
-	-- has them.
+	-- has them. Their glow is the pink in the middle.
 	local function draw_core(j, ox, oy, k)
 		local size, c, ch, sh = j.size, j.c, j.ch, j.sh
 		local y = -HEIGHT * 0.35 * (1 + STRETCH * c)
@@ -1107,8 +1170,12 @@ do
 						seg(x0, y0, x1, y1, ink(CORE, i / 12, level - loop), level - loop)
 					end
 					x0, y0 = x1, y1
+					if loop == 0 then
+						px[i + 1], py[i + 1] = x1, y1
+					end
 				end
 			end
+			fill(pink, 13, CORE_GLOW)
 		end
 	end
 
@@ -1138,6 +1205,16 @@ do
 		local wave = (s.clock - s.kick_at) / KICK_RUN
 		wave = wave >= 0 and wave <= 1.1 and wave
 		local pump = floor(EDGE_PUMP * thump + 0.5)
+
+		-- Glow first: each ring of the bell adds some, so it is densest in
+		-- the middle and fades out to the rim.
+		for row = 2, latitudes, 2 do
+			for m = 1, around do
+				local at = row * around + m
+				px[m], py[m] = gx[at], gy[at]
+			end
+			fill(glow, around, 2 * GLOW_RING)
+		end
 
 		-- Tentacles and arms behind the bell are drawn before it, but colors
 		-- go by level anyway, so the order only matters for ties.
@@ -1279,14 +1356,25 @@ do
 	end
 
 	-- Turns the cells into lines of colored Braille. A cell without dots
-	-- doesn't switch the color. The frame is joined in chunks because the Lua
-	-- stack limits how many strings one concat takes.
+	-- doesn't switch the foreground color; only its glow shows. The frame is
+	-- joined in chunks because the Lua stack limits how many strings one
+	-- concat takes.
 	local function encode()
-		local n, c, joined = 0, 0, 0
+		local gain = 1 + GLOW_PUMP * thump
+		local n, c, d, joined = 0, 0, 0, 0
 		for row = 1, rows do
-			local color = 0
+			local color, lit, sum_a, sum_b = 0, 0, 0, 0
 			for _ = 1, cols do
-				c = c + 1
+				c, d = c + 1, d + 1
+				sum_a, sum_b = sum_a + glow[d], sum_b + pink[d]
+				local a = floor(min(1, sum_a * gain) * GLOW_LEVELS + 0.5)
+				local b = floor(min(1, sum_b * gain) * CORE_LEVELS + 0.5)
+				local key = a * (CORE_LEVELS + 1) + b
+				if key ~= lit then
+					n = n + 1
+					out[n] = GLOW[key]
+					lit = key
+				end
 				local mask = dots[c]
 				if mask ~= 0 and inks[c] ~= color then
 					-- Two colors can share a sequence.
@@ -1304,7 +1392,8 @@ do
 					n = 0
 				end
 			end
-			if color ~= 0 then
+			d = d + 1
+			if color ~= 0 or lit ~= 0 then
 				n = n + 1
 				out[n] = RESET
 			end
@@ -1321,6 +1410,9 @@ do
 	function draw()
 		for i = 1, rows * cols do
 			dots[i], inks[i], levels[i] = 0, 0, -huge
+		end
+		for i = 1, rows * (cols + 1) do
+			glow[i], pink[i] = 0, 0
 		end
 		thump, snap = s.thump, s.snap
 		draw_snow()
