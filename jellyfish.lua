@@ -8,6 +8,7 @@ local p = plugin.register({
 	type = "visualizer",
 	version = "0.1.0",
 	description = "A jellyfish that swims to the beat",
+	permissions = { "keymap" }, -- for the theme key
 })
 
 local abs, floor, max, min = math.abs, math.floor, math.max, math.min
@@ -23,14 +24,22 @@ local TICK = 0.025
 local SILENCE_STOP = 0.5 -- s of silence before the jelly stops swimming
 local FLUX_LEN = 240 -- ticks of onset history the tempo is read from (6 s)
 
--- Colors -----------------------------------------------------------------
+-- cliamp only strips a trailing "# comment" from quoted values, so config
+-- values are parsed by their leading part and the rest is ignored.
+local function conf_num(key, default, lo, hi)
+	local n = tonumber((p:config(key) or ""):match("^%s*([%d.]+)") or "")
+	return max(lo, min(hi, n or default))
+end
+
+-- Themes and colors ------------------------------------------------------
 
 local RESET = "\27[0m"
 
 -- A color is a ramp, a step along it and a level of light. The ramps run
--- between two colors: the bell from its top to its rim, a tentacle from its
--- root to its tip. Levels 1 to 6 go from faint to full, LIT is lightened
--- towards white. A cell keeps the color of the brightest dot drawn into it.
+-- between two colors of the theme: the bell from its top to its rim, a
+-- tentacle from its root to its tip. Levels 1 to 6 go from faint to full,
+-- LIT is lightened towards white. A cell keeps the color of the brightest
+-- dot drawn into it.
 local BELL, BLOOM, CORE, ARM, TENTACLE, SMALL, SNOW, HOT = 1, 2, 3, 4, 5, 6, 7, 8
 local STEPS, LIT = 8, 7
 local RAMP = STEPS * LIT
@@ -43,25 +52,17 @@ local COLOR = {} -- escape sequence per color
 -- the drop color.
 local GLOW, GLOW_BLOOM = {}, {}
 local GLOW_LEVELS, CORE_LEVELS = 12, 6
+local glow_on = false
+
+local THEMES, THEME_ORDER, find_theme, apply_theme
 
 do
-	-- Shades from faint to full, as the share of the color. The background
-	-- is taken to be black.
+	-- Shades from faint to full, as the share of the way from the background
+	-- to the color.
 	local SHADES = { 0.16, 0.28, 0.42, 0.6, 0.8, 1 }
 	local GLOW_MAX, CORE_MAX = 0.4, 0.45
 
-	-- Sampled from the video the plugin is based on.
-	local PALETTE = {
-		top = { 0x5a, 0xd8, 0xff },
-		rim = { 0x9a, 0x6b, 0xff },
-		core = { 0xff, 0x5f, 0xa8 },
-		tentacle = { 0xc4, 0xf4, 0xff },
-		small = { 0xff, 0x7a, 0x6e },
-		hot = { 0xf4, 0xfd, 0xff },
-		drop = { 0x6d, 0xff, 0xc8 },
-	}
-
-	-- Ends of each ramp.
+	-- Ends of each ramp, by theme key.
 	local ENDS = {
 		[BELL] = { "top", "rim" },
 		[BLOOM] = { "drop", "core" },
@@ -73,47 +74,304 @@ do
 		[HOT] = { "hot", "hot" },
 	}
 
-	local function fg(c, level)
-		local shade, white = SHADES[min(level, 6)], level == LIT and 0.5 or 0
-		local ch = {}
-		for i = 1, 3 do
-			local v = c[i] * shade
-			ch[i] = floor(v + (255 - v) * white + 0.5)
-		end
-		return string.format("\27[38;2;%d;%d;%dm", ch[1], ch[2], ch[3])
-	end
+	-- back is the terminal background the theme is made for. glow defaults
+	-- to rim. Colors are hex, or palette indexes for "terminal".
+	THEMES = {
+		abyss = {
+			title = "Abyss",
+			top = "5ad8ff",
+			rim = "9a6bff",
+			core = "ff5fa8",
+			tentacle = "c4f4ff",
+			small = "ff7a6e",
+			hot = "f4fdff",
+			drop = "6dffc8",
+			back = "000000",
+		},
+		moon = {
+			title = "Moon",
+			top = "d4ecff",
+			rim = "8fa8ff",
+			core = "d39cff",
+			tentacle = "eef6ff",
+			small = "8fd8ff",
+			hot = "ffffff",
+			drop = "8affd9",
+			back = "04060c",
+		},
+		tokyonight = {
+			title = "Tokyo Night",
+			top = "7dcfff",
+			rim = "7aa2f7",
+			core = "f7768e",
+			tentacle = "c0caf5",
+			small = "e0af68",
+			hot = "ffffff",
+			drop = "9ece6a",
+			back = "1a1b26",
+		},
+		catppuccin = {
+			title = "Catppuccin",
+			top = "89dceb",
+			rim = "b4befe",
+			core = "f5c2e7",
+			tentacle = "cdd6f4",
+			small = "fab387",
+			hot = "f9e2af",
+			drop = "a6e3a1",
+			back = "1e1e2e",
+		},
+		gruvbox = {
+			title = "Gruvbox",
+			top = "83a598",
+			rim = "d3869b",
+			core = "fb4934",
+			tentacle = "ebdbb2",
+			small = "fe8019",
+			hot = "fbf1c7",
+			drop = "b8bb26",
+			back = "282828",
+		},
+		kode = {
+			title = "Kode",
+			top = "58c6a2",
+			rim = "9375ee",
+			core = "ee75d2",
+			tentacle = "c8f5e6",
+			small = "deee75",
+			hot = "ffffff",
+			drop = "deee75",
+			back = "000000",
+		},
+		terminal = {
+			title = "Terminal",
+			top = 6,
+			rim = 4,
+			core = 5,
+			tentacle = 7,
+			small = 1,
+			hot = 15,
+			drop = 2,
+			back = "000000",
+		},
+	}
+	-- The order the theme key cycles through.
+	THEME_ORDER = { "abyss", "moon", "tokyonight", "catppuccin", "gruvbox", "kode", "terminal" }
 
-	for ramp, ends in ipairs(ENDS) do
-		local a, b = PALETTE[ends[1]], PALETTE[ends[2]]
-		for step = 0, STEPS - 1 do
-			local t = step / (STEPS - 1)
-			local c = { a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t, a[3] + (b[3] - a[3]) * t }
-			for level = 1, LIT do
-				COLOR[(ramp - 1) * RAMP + step * LIT + level] = fg(c, level)
+	-- "Tokyo Night", "tokyo-night" and "tokyonight" all match, and so does a
+	-- name with a suffix like "catppuccin-mocha". Without a match it returns
+	-- nil and the normalized name.
+	function find_theme(name)
+		name = (name or ""):lower():match("^[%w%s_%-]*"):gsub("[^%w]", "")
+		if THEMES[name] then
+			return name
+		end
+		for _, known in ipairs(THEME_ORDER) do
+			if #known < #name and name:sub(1, #known) == known then
+				return known
 			end
 		end
+		return nil, name
 	end
 
-	local function mix(tint, a, b)
-		local core = PALETTE.core
-		local ch = {}
-		for i = 1, 3 do
-			ch[i] = max(0, min(255, floor(tint[i] * a + core[i] * b + 0.5)))
-		end
-		return string.format("\27[48;2;%d;%d;%dm", ch[1], ch[2], ch[3])
+	local function hex_rgb(hex)
+		return { tonumber(hex:sub(1, 2), 16), tonumber(hex:sub(3, 4), 16), tonumber(hex:sub(5, 6), 16) }
 	end
-	for a = 0, GLOW_LEVELS do
-		for b = 0, CORE_LEVELS do
-			local key = a * (CORE_LEVELS + 1) + b
-			local share_a, share_b = GLOW_MAX * a / GLOW_LEVELS, CORE_MAX * b / CORE_LEVELS
-			GLOW[key] = key == 0 and "\27[49m" or mix(PALETTE.rim, share_a, share_b)
-			GLOW_BLOOM[key] = key == 0 and "\27[49m" or mix(PALETTE.drop, share_a, share_b)
+
+	-- SGR parameter for palette color n.
+	local function palette(n)
+		if n < 8 then
+			return 30 + n
+		elseif n < 16 then
+			return 82 + n
+		end
+		return "38;5;" .. n
+	end
+
+	function apply_theme(name)
+		local def = THEMES[name]
+
+		-- A color key of the config, "#rrggbb" or a palette index, falling
+		-- back to the theme. Returns {r, g, b} or {index = n}, or nil for an
+		-- optional color that isn't set anywhere.
+		local function read_color(key)
+			local value = p:config(key) or ""
+			local hex = value:match("^%s*#(%x%x%x%x%x%x)")
+			local index = not hex and tonumber(value:match("^%s*(%d+)") or "")
+			if not hex and not index then
+				if type(def[key]) == "number" then
+					index = def[key]
+				else
+					hex = def[key]
+				end
+			end
+			if index then
+				return { index = min(index, 255) }
+			end
+			return hex and hex_rgb(hex)
+		end
+
+		-- Shades are mixed from the background so that faint dots fade into
+		-- it. That needs RGB, so a palette index for back is ignored.
+		local back = read_color("back")
+		if back.index then
+			back = hex_rgb(def.back)
+		end
+
+		local function fg(c, level)
+			local n = c.index
+			if not n then
+				local shade, white = SHADES[min(level, 6)], level == LIT and 0.5 or 0
+				local ch = {}
+				for i = 1, 3 do
+					local v = back[i] + (c[i] - back[i]) * shade
+					ch[i] = floor(v + (255 - v) * white + 0.5)
+				end
+				return string.format("\27[22;38;2;%d;%d;%dm", ch[1], ch[2], ch[3])
+			end
+			-- A palette color has no shades: faint, normal, bright, bold.
+			-- Every sequence starts with 22 because the one before may have
+			-- set bold or faint.
+			local weight = "22;"
+			if level <= 2 then
+				weight = "22;2;"
+			elseif level == LIT then
+				weight = "22;1;"
+			end
+			if level >= 5 and n < 8 then
+				n = n + 8
+			end
+			return "\27[" .. weight .. palette(n) .. "m"
+		end
+
+		local colors = {}
+		for _, key in ipairs({ "top", "rim", "core", "tentacle", "small", "hot", "drop" }) do
+			colors[key] = read_color(key)
+		end
+		for ramp, ends in ipairs(ENDS) do
+			local a, b = colors[ends[1]], colors[ends[2]]
+			for step = 0, STEPS - 1 do
+				local c
+				if a.index or b.index then
+					-- Palette colors can't be mixed, so the ramp switches
+					-- halfway.
+					c = step < STEPS / 2 and a or b
+				else
+					local t = step / (STEPS - 1)
+					c = { a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t, a[3] + (b[3] - a[3]) * t }
+				end
+				for level = 1, LIT do
+					COLOR[(ramp - 1) * RAMP + step * LIT + level] = fg(c, level)
+				end
+			end
+		end
+
+		-- glow = "off" or a color; the default is the rim color. It is a
+		-- background color in shades, so it needs RGB.
+		GLOW, GLOW_BLOOM, glow_on = {}, {}, false
+		if (p:config("glow") or ""):match("^%s*off") then
+			return
+		end
+		local glow, core = read_color("glow") or colors.rim, colors.core
+		local bloom = colors.drop
+		if glow.index or core.index then
+			return
+		end
+		if bloom.index then
+			bloom = glow
+		end
+		glow_on = true
+		local function mix(tint, a, b)
+			local ch = {}
+			for i = 1, 3 do
+				local v = back[i] + (tint[i] - back[i]) * a + (core[i] - back[i]) * b
+				ch[i] = max(0, min(255, floor(v + 0.5)))
+			end
+			return string.format("\27[48;2;%d;%d;%dm", ch[1], ch[2], ch[3])
+		end
+		for a = 0, GLOW_LEVELS do
+			for b = 0, CORE_LEVELS do
+				local key = a * (CORE_LEVELS + 1) + b
+				local share_a, share_b = GLOW_MAX * a / GLOW_LEVELS, CORE_MAX * b / CORE_LEVELS
+				GLOW[key] = key == 0 and "\27[49m" or mix(glow, share_a, share_b)
+				GLOW_BLOOM[key] = key == 0 and "\27[49m" or mix(bloom, share_a, share_b)
+			end
 		end
 	end
 end
 
-local TENTACLES = 16
-local COMPANY = 2 -- small jellies further back
+-- The theme key saves its pick in the store, together with the theme the
+-- config named at that time. On the next start the pick wins as long as the
+-- config still names the same theme, so whichever changed last counts.
+local theme, theme_changed = "abyss", false
+
+do
+	local cfg_theme = p:config("theme") or ""
+	local saved = cliamp.store.get("theme")
+	if type(saved) == "string" and THEMES[saved] and cliamp.store.get("config") == cfg_theme then
+		theme = saved
+	else
+		if saved ~= nil then
+			-- The config changed since. Drop the pick, or it comes back when
+			-- the config is set back to the old theme.
+			cliamp.store.clear()
+		end
+		local found, unknown = find_theme(cfg_theme)
+		if found then
+			theme = found
+		elseif unknown ~= "" then
+			cliamp.log.warn("unknown theme " .. unknown .. ", using " .. theme)
+		end
+	end
+	apply_theme(theme)
+
+	local function set_theme(name)
+		theme, theme_changed = name, true
+		apply_theme(name)
+		cliamp.store.set("theme", name)
+		cliamp.store.set("config", cfg_theme)
+		cliamp.message("Jellyfish: " .. THEMES[name].title)
+	end
+
+	-- theme_key = "off" leaves the key unbound.
+	local key = (p:config("theme_key") or "ctrl+t"):lower():match("^%s*([%w+_%-]*)")
+	if key ~= "" and key ~= "off" then
+		local ok, err = p:bind(key, "Next theme", function()
+			for i, name in ipairs(THEME_ORDER) do
+				if name == theme then
+					return set_theme(THEME_ORDER[i % #THEME_ORDER + 1])
+				end
+			end
+		end)
+		if not ok then
+			cliamp.log.warn("can't bind " .. key .. ": " .. tostring(err))
+		end
+	end
+
+	-- cliamp plugins call "Jellyfish" theme [name]
+	p:command("theme", function(args)
+		local name = find_theme(args[1])
+		if name then
+			set_theme(name)
+			return THEMES[name].title
+		end
+		local lines = {}
+		for i, known in ipairs(THEME_ORDER) do
+			lines[i] = (known == theme and "* " or "  ") .. THEMES[known].title
+		end
+		return table.concat(lines, "\n")
+	end)
+end
+
+-- delay_ms holds the bands back, for a cliamp that hands plugins the audio
+-- before it is heard. In ticks, one second at most.
+local DELAY = floor(conf_num("delay_ms", 0, 0, 1000) / (TICK * 1000) + 0.5)
+
+-- pulse scales how much of the beat shows: 0 is off, 2 is double.
+local PULSE = conf_num("pulse", 1, 0, 2)
+
+local TENTACLES = floor(conf_num("tentacles", 16, 6, 24))
+local COMPANY = floor(conf_num("company", 2, 0, 3))
 
 -- State -----------------------------------------------------------------
 
@@ -266,6 +524,9 @@ local function reset()
 		level = filled(BANDS, 0), -- each band within its range, smoothed
 		prev = filled(BANDS, 0),
 		typical = { 0, 0, 0 }, -- usual hit strength per drum
+		delay_ring = {}, -- the bands of the last DELAY ticks
+		delay_at = 0,
+		delayed = filled(BANDS, 0),
 		last_bands = filled(BANDS, 0), -- the bands of the previous frame
 		mid_bands = filled(BANDS, 0),
 
@@ -296,6 +557,9 @@ local function reset()
 	}
 	for _, o in ipairs(s.onsets) do
 		o.mean, o.dev, o.since, o.over = 0.03, 0.02, o.gap, 0
+	end
+	for i = 1, DELAY do
+		s.delay_ring[i] = filled(BANDS, 0)
 	end
 	for i = 1, 6 do
 		s.rings[i] = { at = -huge }
@@ -953,6 +1217,19 @@ do
 		end
 	end
 
+	-- Swaps the bands for those of DELAY ticks ago.
+	local function delay(bands)
+		if DELAY == 0 then
+			return bands
+		end
+		s.delay_at = s.delay_at % DELAY + 1
+		local slot, late = s.delay_ring[s.delay_at], s.delayed
+		for i = 1, BANDS do
+			late[i], slot[i] = slot[i], bands[i]
+		end
+		return late
+	end
+
 	-- cliamp smooths the bands and hands over their state at the end of a
 	-- frame, with a faster attack than release. These are its two rates.
 	local EASE_UP, EASE_DOWN = 34, 10
@@ -971,6 +1248,7 @@ do
 
 	-- One tick of playback.
 	local function step(bands)
+		bands = delay(bands)
 		s.loud = s.loud + (track_levels(bands) - s.loud) * K_LOUD
 		s.clock, s.time = s.clock + TICK, s.time + TICK
 		if not s.playing then
@@ -1184,7 +1462,7 @@ do
 	-- Adds amount of glow to buf in the cells under the polygon in px, py
 	-- (in dots). It is scanned row by row, so it has to be about convex.
 	local function fill(buf, n, amount)
-		if n < 3 then
+		if n < 3 or not glow_on then
 			return
 		end
 		local top, foot = huge, -huge
@@ -1504,14 +1782,16 @@ do
 			local color, lit, sum_a, sum_b = 0, 0, 0, 0
 			for _ = 1, cols do
 				c, d = c + 1, d + 1
-				sum_a, sum_b = sum_a + glow[d], sum_b + pink[d]
-				local a = floor(min(1, sum_a * gain) * GLOW_LEVELS + 0.5)
-				local b = floor(min(1, sum_b * gain) * CORE_LEVELS + 0.5)
-				local key = a * (CORE_LEVELS + 1) + b
-				if key ~= lit then
-					n = n + 1
-					out[n] = ramp[key]
-					lit = key
+				if glow_on then
+					sum_a, sum_b = sum_a + glow[d], sum_b + pink[d]
+					local a = floor(min(1, sum_a * gain) * GLOW_LEVELS + 0.5)
+					local b = floor(min(1, sum_b * gain) * CORE_LEVELS + 0.5)
+					local key = a * (CORE_LEVELS + 1) + b
+					if key ~= lit then
+						n = n + 1
+						out[n] = ramp[key]
+						lit = key
+					end
 				end
 				local mask = dots[c]
 				if mask ~= 0 and inks[c] ~= color then
@@ -1552,7 +1832,7 @@ do
 		for i = 1, rows * (cols + 1) do
 			glow[i], pink[i] = 0, 0
 		end
-		thump, snap = s.thump, s.snap
+		thump, snap = min(1.5, s.thump * PULSE), min(1.5, s.snap * PULSE)
 		draw_snow()
 		-- The small ones are further back.
 		for _, j in ipairs(s.company) do
@@ -1620,6 +1900,9 @@ function p:render(bands, frame, rows, cols)
 	if rows ~= text_rows or cols ~= text_cols then
 		resize(rows, cols)
 		text, text_rows, text_cols = nil, rows, cols
+	end
+	if theme_changed then
+		text, theme_changed = nil, false
 	end
 	-- cliamp shows 20 frames a second, so drawing more often is wasted.
 	if not text or dirty and now - drawn_at > DRAW_GAP then
