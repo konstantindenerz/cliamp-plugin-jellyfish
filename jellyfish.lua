@@ -31,7 +31,7 @@ local RESET = "\27[0m"
 -- between two colors: the bell from its top to its rim, a tentacle from its
 -- root to its tip. Levels 1 to 6 go from faint to full, LIT is lightened
 -- towards white. A cell keeps the color of the brightest dot drawn into it.
-local BELL, BLOOM, CORE, ARM, TENTACLE, SNOW, HOT = 1, 2, 3, 4, 5, 6, 7
+local BELL, BLOOM, CORE, ARM, TENTACLE, SMALL, SNOW, HOT = 1, 2, 3, 4, 5, 6, 7, 8
 local STEPS, LIT = 8, 7
 local RAMP = STEPS * LIT
 
@@ -56,6 +56,7 @@ do
 		rim = { 0x9a, 0x6b, 0xff },
 		core = { 0xff, 0x5f, 0xa8 },
 		tentacle = { 0xc4, 0xf4, 0xff },
+		small = { 0xff, 0x7a, 0x6e },
 		hot = { 0xf4, 0xfd, 0xff },
 		drop = { 0x6d, 0xff, 0xc8 },
 	}
@@ -67,6 +68,7 @@ do
 		[CORE] = { "core", "rim" },
 		[ARM] = { "core", "rim" },
 		[TENTACLE] = { "tentacle", "rim" },
+		[SMALL] = { "small", "tentacle" },
 		[SNOW] = { "tentacle", "top" },
 		[HOT] = { "hot", "hot" },
 	}
@@ -111,6 +113,7 @@ do
 end
 
 local TENTACLES = 16
+local COMPANY = 2 -- small jellies further back
 
 -- State -----------------------------------------------------------------
 
@@ -165,11 +168,14 @@ local function new_rope(n, length, angle, band)
 	return r
 end
 
--- x and y are in bell radii, size scales the whole jelly.
-local function new_jelly(seed, size, tentacles, nodes)
+-- A jelly lives in a layer at depth d: 1 for the big one, less for those
+-- further back. x and y are in that layer, in bell radii of the big one.
+local function new_jelly(seed, size, depth, tentacles, nodes, ramp)
 	local j = {
 		seed = seed,
 		size = size,
+		depth = depth,
+		ramp = ramp,
 		x = 0,
 		y = 0,
 		vx = 0,
@@ -182,6 +188,7 @@ local function new_jelly(seed, size, tentacles, nodes)
 		peak = 0, -- squeeze at the end of the contraction
 		from = 0, -- and at its start
 		c = 0, -- squeeze now, about 0..1
+		due = huge, -- time of its next stroke, for the small ones
 		tentacles = {},
 		arms = {},
 	}
@@ -271,12 +278,12 @@ local function reset()
 			{ from = 7, to = 10, k = 1.8, floor = 0.025, gap = 6 },
 		},
 
-		-- The camera follows the jelly. Its speed smears the snow.
+		-- The camera follows the big jelly. Its speed smears the snow.
 		cam_x = 0,
 		cam_y = 0,
 		cam_vx = 0,
 		cam_vy = 0,
-		pace = 0, -- how fast the jelly rises, averaged over a few strokes
+		pace = 0, -- how fast the big jelly rises, averaged over a few strokes
 
 		-- What the panel shows, in bell radii: half its width, and how far
 		-- it reaches above and below the middle of the bell.
@@ -294,14 +301,21 @@ local function reset()
 		s.rings[i] = { at = -huge }
 	end
 
-	s.jelly = new_jelly(1, 1, TENTACLES, TENTACLE_NODES)
+	s.hero = new_jelly(1, 1, 1, TENTACLES, TENTACLE_NODES, BELL)
+	s.company = {}
+	for i = 1, COMPANY do
+		local j = new_jelly(i * 7 + 3, 0.32 + 0.12 * hash(i, 5), 0.55 + 0.2 * hash(i, 6), 8, 9, SMALL)
+		j.x, j.y = (hash(i, 7) - 0.5) * 6, (hash(i, 8) - 0.6) * 4
+		j.home = j.x
+		s.company[i] = j
+	end
 end
 
 reset()
 
 -- Swimming -------------------------------------------------------------
 
--- stroke makes the jelly push off, swim moves it by a tick.
+-- stroke makes a jelly push off, swim moves all of them by a tick.
 local stroke, swim, bell_point, ring_state
 
 do
@@ -362,7 +376,7 @@ do
 		ring.x, ring.y = j.x - j.sh * rim, j.y + j.ch * rim
 		ring.dx, ring.dy = -j.sh, j.ch
 		ring.ch, ring.sh = j.ch, j.sh
-		ring.size, ring.at, ring.strength = j.size, s.time, strength
+		ring.size, ring.depth, ring.at, ring.strength = j.size, j.depth, s.time, strength
 	end
 
 	-- Moves rope r of j by a tick. ax, ay, az is where it hangs, in the
@@ -429,19 +443,60 @@ do
 		end
 	end
 
-	-- active is false during a pause: it doesn't stroke, it drifts.
+	-- Puts a small jelly that left the view back in on the other side.
+	local function shift(j, dx, dy)
+		j.x, j.y = j.x + dx, j.y + dy
+		for _, list in ipairs({ j.tentacles, j.arms }) do
+			for _, r in ipairs(list) do
+				for i = 1, r.n do
+					r.x[i], r.ox[i] = r.x[i] + dx, r.ox[i] + dx
+					r.y[i], r.oy[i] = r.y[i] + dy, r.oy[i] + dy
+				end
+			end
+		end
+	end
+
+	local function wrap(j, index)
+		local d = j.depth
+		-- Where it comes in: above the panel with all of its tentacles, or
+		-- just below it. It leaves a bit further out, so it doesn't bounce.
+		local top = s.cam_y - s.view_up / d - j.size * (TENTACLE_LEN * 1.2 + 1)
+		local bottom = s.cam_y + s.view_down / d + j.size
+		local wide = s.view_half / d + 2 * j.size
+		local x = (j.x - s.cam_x) / wide
+		if j.y > bottom + j.size then
+			-- The camera rose past it: in again from above, somewhere else.
+			local side = (hash(index + s.time, 9) - 0.5) * 1.6 * wide
+			shift(j, s.cam_x + side - j.x, top - j.y)
+		elseif j.y < top - j.size then
+			shift(j, 0, bottom - j.y)
+		elseif abs(x) > 1 then
+			shift(j, -2 * wide * (x > 0 and 1 or -1), 0)
+		end
+	end
+
+	-- active is false during a pause: nobody strokes, everybody drifts.
 	function swim(active)
-		local jelly = s.jelly
+		local hero = s.hero
 		local t = s.time
 		-- It leans a little now and then, and back towards the middle.
-		local lean = 0.3 * sin(t * 0.13) + 0.15 * sin(t * 0.31 + 1) - 0.3 * jelly.x
-		move_jelly(jelly, lean, active)
+		local lean = 0.3 * sin(t * 0.13) + 0.15 * sin(t * 0.31 + 1) - 0.3 * hero.x
+		move_jelly(hero, lean, active)
+		for i, j in ipairs(s.company) do
+			if active and t >= j.due then
+				j.due = huge
+				stroke(j, 0.8)
+			end
+			local drift = 0.35 * sin(t * 0.17 + j.seed) - 0.1 * (j.x - j.home)
+			move_jelly(j, drift, active)
+			wrap(j, i)
+		end
 		-- The camera rises at the pace of the jelly and closes in on it, so
 		-- a stroke shows as a lunge but the jelly stays in its place.
 		local x, y = s.cam_x, s.cam_y
-		s.pace = s.pace + (jelly.vy * jelly.size - s.pace) * K_PACE
-		s.cam_x = x + (jelly.x - x) * K_CAM_X
-		s.cam_y = y + (jelly.y - y) * K_CAM_Y + s.pace * TICK
+		s.pace = s.pace + (hero.vy * hero.size - s.pace) * K_PACE
+		s.cam_x = x + (hero.x - x) * K_CAM_X
+		s.cam_y = y + (hero.y - y) * K_CAM_Y + s.pace * TICK
 		s.cam_vx, s.cam_vy = (s.cam_x - x) / TICK, (s.cam_y - y) / TICK
 	end
 
@@ -751,6 +806,15 @@ do
 		s.thump = max(s.thump, strength)
 	end
 
+	-- The big jelly strokes, and the small ones answer a moment later.
+	local function push_off(strength)
+		stroke(s.hero, strength)
+		local period = s.beat > 0 and s.beat * stroke_beats() or 1.2
+		for _, j in ipairs(s.company) do
+			j.due = s.time + period * (0.35 + 0.3 * hash(j.seed, 10))
+		end
+	end
+
 	-- Thumps on the beats of the tempo, so the jelly also glows where no
 	-- kick was found, and strokes on every few of them.
 	local function predict_beat()
@@ -767,8 +831,8 @@ do
 			s.beats = s.beats + 1
 			if s.beats >= stroke_beats() then
 				s.beats = 0
-				if s.quiet < SILENCE_STOP and s.time - s.jelly.stroke_at >= LEAST_GAP then
-					stroke(s.jelly, 0.7 + 0.3 * s.loud)
+				if s.quiet < SILENCE_STOP and s.time - s.hero.stroke_at >= LEAST_GAP then
+					push_off(0.7 + 0.3 * s.loud)
 				end
 			end
 		end
@@ -778,12 +842,12 @@ do
 	-- Strokes without a beat: on kicks while the tempo is unsure, slow ones
 	-- to music without drums, and the burst of a drop.
 	local function free_strokes()
-		local since = s.time - s.jelly.stroke_at
+		local since = s.time - s.hero.stroke_at
 		if s.burst > 0 and since >= BURST_GAP then
 			s.burst = s.burst - 1
-			stroke(s.jelly, 1)
+			push_off(1)
 		elseif s.confidence < 0.5 and s.quiet < SILENCE_STOP and since >= IDLE_GAP then
-			stroke(s.jelly, IDLE_STRENGTH)
+			push_off(IDLE_STRENGTH)
 		end
 	end
 
@@ -830,8 +894,8 @@ do
 						s.kick_at, s.kick_strength = s.clock, strength
 						thump(strength)
 						s.last_kick = s.clock
-						if s.confidence < 0.5 and s.time - s.jelly.stroke_at >= KICK_GAP then
-							stroke(s.jelly, 0.6 + 0.4 * strength)
+						if s.confidence < 0.5 and s.time - s.hero.stroke_at >= KICK_GAP then
+							push_off(0.6 + 0.4 * strength)
 						end
 					elseif o == snare then
 						-- Light runs down the tentacles, one half of them at
@@ -877,7 +941,7 @@ do
 		if jump and s.heard >= DROP_WARMUP and s.clock - s.drop_at > DROP_GAP then
 			s.drop_at = s.clock
 			s.burst = BURST
-			stroke(s.jelly, 1)
+			push_off(1)
 		end
 		local age = s.clock - s.drop_at
 		if age < 0 or age > DROP_LIFE then
@@ -1152,7 +1216,7 @@ do
 
 	-- Draws a chain as a line through its nodes, ox, oy the middle of its
 	-- jelly on the panel, k dots per bell radius.
-	local function draw_rope(j, r, ox, oy, k, ramp, lit_at)
+	local function draw_rope(j, r, ox, oy, k, ramp, dim, lit_at)
 		local x, y, z = r.x, r.y, r.z
 		local n = r.n
 		local loud = s.level[r.band]
@@ -1163,10 +1227,10 @@ do
 			if i > 1 then
 				local along = (i - 1) / (n - 1)
 				local front = (lz * CP - ly * SP) / j.size
-				local level = 4 + floor(1.2 * front + 1.5 * loud + 0.5 - 2.5 * along)
+				local level = 4 + floor(1.2 * front + 1.5 * loud + 0.5 - 2.5 * along) - dim
 				local color = ink(ramp, along, level)
 				if lit_at and abs(along - lit_at) < 0.08 then
-					color, level = ink(HOT, 0, LIT), LIT
+					color, level = ink(HOT, 0, LIT), LIT - dim
 				end
 				seg(x0, y0, x1, y1, color, level)
 			end
@@ -1175,7 +1239,7 @@ do
 	end
 
 	-- An oral arm: a ribbon of three strands that ruffle around the chain.
-	local function draw_arm(j, r, ox, oy, k, ramp)
+	local function draw_arm(j, r, ox, oy, k, ramp, dim)
 		local x, y, z = r.x, r.y, r.z
 		local n = r.n
 		local time = s.time
@@ -1194,8 +1258,8 @@ do
 				local x1, y1 = cx - ty / len * width * strand, cy + tx / len * width * strand
 				if i > 1 then
 					local front = (lz * CP - ly * SP) / j.size
-					seg(x0, y0, x1, y1, ink(ramp, along, 4 + floor(front + 0.5) - (strand == 0 and 0 or 1)),
-						4)
+					seg(x0, y0, x1, y1, ink(ramp, along, 4 + floor(front + 0.5) - (strand == 0 and 0 or 1) - dim),
+						4 - dim)
 				end
 				x0, y0 = x1, y1
 			end
@@ -1204,13 +1268,13 @@ do
 
 	-- Four horseshoes inside the bell, around its axis, the way a moon jelly
 	-- has them. Their glow is the pink in the middle.
-	local function draw_core(j, ox, oy, k, bloom)
+	local function draw_core(j, ox, oy, k, dim, bloom)
 		local size, c, ch, sh = j.size, j.c, j.ch, j.sh
 		local y = -HEIGHT * 0.35 * (1 + STRETCH * c)
 		local reach = 0.4 * (1 - SQUEEZE * c)
-		local level = 5 + floor(2 * s.level[1] + 0.5)
+		local level = 5 + floor(2 * s.level[1] + 0.5) - dim
 		if bloom then
-			level = LIT
+			level = LIT - dim
 		end
 		for q = 0, 3 do
 			local at = j.spin + (q + 0.5) * pi / 2
@@ -1237,8 +1301,10 @@ do
 		end
 	end
 
-	local function draw_jelly(j)
-		local k = unit
+	-- Draws jelly j. dim takes that many levels off all its colors.
+	local function draw_jelly(j, dim)
+		local d = j.depth
+		local k = unit * d
 		local ox, oy = half_w + (j.x - s.cam_x) * k, mid_y + (j.y - s.cam_y) * k
 		local size = j.size
 		local reach = size * k * (TENTACLE_LEN * 1.25 + 1.5)
@@ -1246,9 +1312,13 @@ do
 			return
 		end
 		local bloom = s.drop > 0.3
-		local ramp = bloom and BLOOM or BELL
+		local ramp = j.ramp == BELL and bloom and BLOOM or j.ramp
 		local ch, sh = j.ch, j.sh
 		local around, latitudes = AROUND, LATITUDES
+		local hero = j == s.hero
+		if not hero then
+			around, latitudes = floor(around / 2), floor(latitudes / 2)
+		end
 
 		-- The grid of the bell: latitude 0 is the apex, around wraps.
 		for row = 0, latitudes do
@@ -1261,10 +1331,11 @@ do
 			end
 		end
 
-		-- A kick runs a ring of light from the apex down to the rim.
-		local wave = (s.clock - s.kick_at) / KICK_RUN
-		wave = wave >= 0 and wave <= 1.1 and wave
-		local pump = floor(EDGE_PUMP * thump + 0.5)
+		-- Only the big one reacts to the drums. A kick runs a ring of light
+		-- from the apex down to the rim.
+		local wave = hero and (s.clock - s.kick_at) / KICK_RUN
+		wave = wave and wave >= 0 and wave <= 1.1 and wave
+		local pump = hero and floor(EDGE_PUMP * thump + 0.5) or 0
 
 		-- Glow first: each ring of the bell adds some, so it is densest in
 		-- the middle and fades out to the rim.
@@ -1273,34 +1344,36 @@ do
 				local at = row * around + m
 				px[m], py[m] = gx[at], gy[at]
 			end
-			fill(glow, around, 2 * GLOW_RING)
+			fill(glow, around, GLOW_RING * (hero and 2 or 0.8))
 		end
 
 		-- Tentacles and arms behind the bell are drawn before it, but colors
 		-- go by level anyway, so the order only matters for ties.
-		local snare = snap > 0.1 and (s.clock - s.snare_at) / SNARE_RUN
+		local snare = hero and snap > 0.1 and (s.clock - s.snare_at) / SNARE_RUN
 		snare = snare and snare >= 0 and snare <= 1.1 and snare
 		for i, r in ipairs(j.tentacles) do
 			if not r.fresh then
 				local lit = snare and i % 2 == s.snare_side and snare
-				draw_rope(j, r, ox, oy, k, TENTACLE, lit or nil)
+				draw_rope(j, r, ox, oy, k, hero and TENTACLE or SMALL, dim, lit or nil)
 			end
 		end
 		for _, r in ipairs(j.arms) do
 			if not r.fresh then
-				draw_arm(j, r, ox, oy, k, ARM)
+				draw_arm(j, r, ox, oy, k, hero and ARM or SMALL, dim)
 			end
 		end
-		draw_core(j, ox, oy, k, bloom)
+		if hero then
+			draw_core(j, ox, oy, k, dim, bloom)
+		end
 
 		-- Every third ring of the grid, and the rim. Their back half is
 		-- faint, so the front reads as glass in front of it.
 		for row = 2, latitudes do
 			local rim = row == latitudes
-			if rim or row % 3 == 0 then
+			if rim or row % 3 == 0 or not hero then
 				local f = row / latitudes
 				local lit = wave and abs(f - wave) < 0.7 / latitudes
-				local base = 3 + pump + (rim and 1 or 0)
+				local base = 3 + pump + (rim and 1 or 0) - dim
 				for m = 1, around do
 					local a = row * around + m
 					local b = row * around + m % around + 1
@@ -1312,7 +1385,7 @@ do
 						end
 						seg(gx[a], gy[a], gx[b], gy[b], ink(ramp, f, level), level)
 					elseif rim or front > -0.6 then
-						local level = (rim and 2 or 1)
+						local level = (rim and 2 or 1) - dim
 						seg(gx[a], gy[a], gx[b], gy[b], ink(ramp, f, level), level)
 					end
 				end
@@ -1325,7 +1398,7 @@ do
 				local a, b = row * around + m, (row + 1) * around + m
 				local front = (gz[a] + gz[b]) / 2
 				if front > -0.15 then
-					local level = 2 + pump + floor(1.5 * front + 0.5)
+					local level = 2 + pump + floor(1.5 * front + 0.5) - dim
 					seg(gx[a], gy[a], gx[b], gy[b], ink(ramp, (row + 0.5) / latitudes, level), level)
 				end
 			end
@@ -1333,6 +1406,9 @@ do
 
 		-- Glitter: dots on the front of the bell that come and go, faster
 		-- and more of them with the highs. A hi-hat lights them up.
+		if not hero then
+			return
+		end
 		local highs = (s.level[8] + s.level[9] + s.level[10]) / 3
 		local flash = s.clock - s.hat_at < FLASH and s.hat_strength or 0
 		local share = 0.3 + 0.4 * highs
@@ -1360,11 +1436,11 @@ do
 		for _, ring in ipairs(s.rings) do
 			local back, radius, left = ring_state(s.time - ring.at)
 			if back then
-				local k = unit
+				local k = unit * ring.depth
 				local size = ring.size
 				local cx = half_w + (ring.x + ring.dx * back * size - s.cam_x) * k
 				local cy = mid_y + (ring.y + ring.dy * back * size - s.cam_y) * k
-				local level = floor(1 + 2.5 * left * ring.strength)
+				local level = floor(1 + 2.5 * left * ring.strength * (ring.depth == 1 and 1 or 0.5))
 				local color = ink(BELL, 1, level)
 				local n = 36
 				local x0, y0
@@ -1478,8 +1554,12 @@ do
 		end
 		thump, snap = s.thump, s.snap
 		draw_snow()
+		-- The small ones are further back.
+		for _, j in ipairs(s.company) do
+			draw_jelly(j, 2)
+		end
 		draw_rings()
-		draw_jelly(s.jelly)
+		draw_jelly(s.hero, 0)
 		return encode()
 	end
 end
