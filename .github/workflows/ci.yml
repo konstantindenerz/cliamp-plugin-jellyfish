@@ -13,7 +13,13 @@ concurrency:
 
 jobs:
   test:
-    runs-on: ubuntu-24.04
+    # The frame hashes of TestFrames are recorded on arm64, so only the arm
+    # runner checks them.
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

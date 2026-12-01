@@ -1,0 +1,269 @@
+package test
+
+import (
+	"bufio"
+	"flag"
+	"fmt"
+	"hash/fnv"
+	"math"
+	"os"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+)
+
+var update = flag.Bool("update", false, "rewrite the golden frame hashes for this architecture")
+
+// The frames are not bit-identical across architectures: arm64 fuses a
+// multiply and an add, amd64 only does in some places, and a dot right on a
+// cell boundary then lands in the next cell. The hashes were recorded on
+// arm64, so TestFrames only runs there.
+var golden = "testdata/frames_" + runtime.GOARCH + ".txt"
+
+// Golden test: one hash per scene and panel size. Run with -update after a
+// change that is meant to alter the picture.
+func TestFrames(t *testing.T) {
+	want := map[string]string{}
+	if _, err := os.Stat(golden); err != nil && !*update {
+		t.Skipf("no golden frames for %s", runtime.GOARCH)
+	}
+	if file, err := os.Open(golden); err == nil {
+		lines := bufio.NewScanner(file)
+		for lines.Scan() {
+			if key, hash, ok := strings.Cut(lines.Text(), ": "); ok {
+				want[key] = hash
+			}
+		}
+		file.Close()
+	}
+	var names []string
+	for name := range scenes() {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+
+	var recorded strings.Builder
+	for _, name := range names {
+		for _, size := range []struct{ cols, rows int }{{13, 3}, {40, 1}, {76, 7}, {140, 40}} {
+			key := fmt.Sprintf("%s %dx%d", name, size.cols, size.rows)
+			h := load(t, nil)
+			sum := fnv.New64a()
+			for _, s := range scenes()[name] {
+				h.status = s.status
+				sum.Write([]byte(h.tick(s.bands, size.rows, size.cols, tick)))
+				sum.Write([]byte{0})
+			}
+			got := fmt.Sprintf("%016x", sum.Sum64())
+			fmt.Fprintf(&recorded, "%s: %s\n", key, got)
+			if !*update && got != want[key] {
+				t.Errorf("%s: hash %s, want %s", key, got, want[key])
+			}
+		}
+	}
+	if *update {
+		if err := os.WriteFile(golden, []byte(recorded.String()), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// With music the jelly swims up, and the camera keeps it in view.
+func TestSwimsUp(t *testing.T) {
+	h := load(t, nil)
+	for i := range 400 {
+		h.tick(music(128, float64(i)*tick, 1), 30, 100, tick)
+	}
+	if y := h.swimmer().y; y > -5 {
+		t.Errorf("the jelly rose %.2f bell radii in 20 s", -y)
+	}
+	x, y := h.numbers("__offset", 2)[0], h.numbers("__offset", 2)[1]
+	if math.Abs(x) > 1 || math.Abs(y) > 0.6 {
+		t.Errorf("the jelly is %.2f, %.2f bell radii off its place on the panel", x, y)
+	}
+}
+
+// In silence it stops swimming and sinks a little.
+func TestRestsInSilence(t *testing.T) {
+	h := load(t, nil)
+	for i := range 200 {
+		h.tick(music(128, float64(i)*tick, 1), 12, 60, tick)
+	}
+	for range 40 {
+		h.tick([10]float64{}, 12, 60, tick)
+	}
+	before := h.swimmer()
+	for range 200 {
+		h.tick([10]float64{}, 12, 60, tick)
+	}
+	if after := h.swimmer(); after.strokeAt != before.strokeAt || after.y <= before.y {
+		t.Errorf("in silence: %+v, before %+v", after, before)
+	}
+}
+
+func TestRestart(t *testing.T) {
+	used, fresh := load(t, nil), load(t, nil)
+	for i := range 300 {
+		used.tick(music(150, float64(i)*tick, 1), 12, 60, tick)
+	}
+	used.restart(12, 60)
+	for i := range 240 {
+		bands := music(128, float64(i)*tick, 1)
+		a, b := used.tick(bands, 12, 60, tick), fresh.tick(bands, 12, 60, tick)
+		if a != b {
+			t.Fatalf("tick %d after init: %+v, a fresh plugin has %+v", i, used.swimmer(), fresh.swimmer())
+		}
+	}
+}
+
+func TestPauseAndStop(t *testing.T) {
+	h := load(t, nil)
+	play := func(secs float64) {
+		for i := 0; float64(i)*tick < secs; i++ {
+			h.tick(music(128, h.clock, 1), 12, 60, tick)
+		}
+	}
+	play(4)
+
+	// In a pause nobody strokes, but the jelly drifts and its tentacles
+	// sway. cliamp holds the frame number.
+	h.status = "paused"
+	before := h.swimmer()
+	last := h.tick([10]float64{}, 12, 60, tick)
+	changed := 0
+	for range 80 {
+		out := h.tick([10]float64{}, 12, 60, tick)
+		if out != last {
+			changed++
+		}
+		last = out
+	}
+	if now := h.swimmer(); now.strokeAt != before.strokeAt {
+		t.Error("a stroke in the pause")
+	}
+	if changed < 60 {
+		t.Errorf("only %d of 80 frames move in the pause", changed)
+	}
+
+	// A stop holds the picture.
+	h.status = "playing"
+	play(3)
+	h.status = "stopped"
+	still := h.tick([10]float64{}, 12, 60, tick)
+	for range 5 {
+		if h.tick([10]float64{}, 12, 60, tick) != still {
+			t.Fatal("the frame changes while stopped")
+		}
+	}
+}
+
+// A drop makes the jelly bloom and push off a few times in a row.
+func TestDropBlooms(t *testing.T) {
+	h := load(t, nil)
+	var at []float64
+	bloom := 0.0
+	last := h.swimmer().strokeAt
+	for i, s := range scenes()["drop"] {
+		h.status = s.status
+		h.tick(s.bands, 12, 60, tick)
+		if now := h.swimmer().strokeAt; now != last && float64(i)*tick > 5.9 {
+			at = append(at, h.clock)
+		}
+		last = h.swimmer().strokeAt
+		if float64(i)*tick < 5.9 && h.numbers("__drop", 1)[0] > 0 {
+			t.Fatalf("bloom at %.2f s, before the drop", h.clock)
+		}
+		if float64(i)*tick > 5.9 && float64(i)*tick < 8 {
+			bloom = max(bloom, h.numbers("__drop", 1)[0])
+		}
+	}
+	if bloom < 0.9 {
+		t.Errorf("bloom only reaches %.2f", bloom)
+	}
+	if len(at) < 3 || at[2]-at[0] > 1.2 {
+		t.Errorf("strokes after the drop at %.2f", at)
+	}
+}
+
+// delay_ms holds the bands back, so a kick shows that much later.
+func TestDelay(t *testing.T) {
+	firstKick := func(config map[string]string) float64 {
+		h := load(t, config)
+		for i := range 200 {
+			h.tick(music(128, float64(i)*tick, 1), 12, 60, tick)
+			if h.swimmer().lastKick > 0 {
+				return h.clock
+			}
+		}
+		t.Fatal("no kick")
+		return 0
+	}
+	if now, late := firstKick(nil), firstKick(map[string]string{"delay_ms": "200"}); math.Abs(late-now-0.2) > 1e-9 {
+		t.Fatalf("first kick at %.2f s, with delay_ms = 200 at %.2f s", now, late)
+	}
+}
+
+// Older cliamp ticks every 16 ms with --visualizer-60fps. The plugin should
+// still draw at most once per 40 ms and find the same kicks.
+func TestFastTicks(t *testing.T) {
+	run := func(dt float64) (kicks, draws int) {
+		h := load(t, nil)
+		last, lastKick := "", 0.0
+		for i := 0; float64(i)*dt < 20; i++ {
+			out := h.tick(music(128, float64(i)*dt, 1), 12, 60, dt)
+			if out != last {
+				draws++
+			}
+			last = out
+			if at := h.swimmer().lastKick; at != lastKick && at > 0 {
+				kicks++
+			}
+			lastKick = h.swimmer().lastKick
+		}
+		return kicks, draws
+	}
+	kicks, _ := run(tick)
+	fast, draws := run(0.016)
+	if draws > 20/0.04+2 {
+		t.Errorf("%d draws in 20 s, want at most one per 40 ms", draws)
+	}
+	if fast < kicks-2 || fast > kicks+2 {
+		t.Errorf("%d kicks at 16 ms ticks, %d at 50 ms", fast, kicks)
+	}
+}
+
+// Five minutes of music: no NaN anywhere, the tentacles stay on their jelly
+// and the tempo stays locked.
+func TestLongRun(t *testing.T) {
+	h := load(t, nil)
+	for i := range 6000 {
+		checkFrame(t, h.tick(music(128, float64(i)*tick, 1), 3, 20, tick), 3, 20)
+		if i%500 == 0 {
+			lo, hi := h.numbers("__ropes", 2)[0], h.numbers("__ropes", 2)[1]
+			if !(lo > -5 && hi < 5) {
+				t.Fatalf("tick %d: a tentacle reaches from %.2f to %.2f bell radii", i, lo, hi)
+			}
+		}
+	}
+	state := h.swimmer()
+	for _, v := range []float64{state.beat, state.confidence, state.y, state.squeeze} {
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			t.Fatalf("%+v", state)
+		}
+	}
+	if state.confidence != 1 {
+		t.Fatalf("after five minutes: %+v", state)
+	}
+}
+
+// cliamp gives render 50 ms. A full-screen frame should stay well below that.
+func BenchmarkFullScreen(b *testing.B) {
+	h := load(b, nil)
+	for i := range 200 {
+		h.tick(music(128, float64(i)*tick, 1), 40, 140, tick)
+	}
+	b.ResetTimer()
+	for i := range b.N {
+		h.tick(music(128, float64(200+i)*tick, 1), 40, 140, tick)
+	}
+}

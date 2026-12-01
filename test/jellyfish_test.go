@@ -310,6 +310,56 @@ func music(bpm, sec, gain float64) [10]float64 {
 	return bands
 }
 
+// part of a scene: secs of playback in status, the fake music at gain.
+type part struct {
+	secs   float64
+	status string
+	gain   float64
+}
+
+type step struct {
+	status string
+	bands  [10]float64
+}
+
+// run turns the parts of a track into one step per cliamp tick.
+func run(parts ...part) []step {
+	var steps []step
+	sec := 0.0
+	for _, part := range parts {
+		for end := sec + part.secs; sec < end-1e-9; sec += tick {
+			s := step{status: part.status}
+			if part.status == "playing" {
+				s.bands = music(128, sec, part.gain)
+			}
+			steps = append(steps, s)
+		}
+	}
+	return steps
+}
+
+// track replays a recording from testdata/bands, looped to secs.
+func track(t testing.TB, name string, secs float64) []step {
+	t.Helper()
+	r := readBands(t, name)
+	var steps []step
+	for i := range int(secs / tick) {
+		steps = append(steps, step{status: "playing", bands: r.bands[i%len(r.bands)]})
+	}
+	return steps
+}
+
+// scenes are short runs that together show every effect.
+func scenes() map[string][]step {
+	return map[string][]step{
+		"silence": run(part{1, "playing", 0}),
+		"music":   run(part{15, "playing", 1}),
+		"drop":    run(part{6, "playing", 0.25}, part{6, "playing", 1}),
+		"breaks": run(part{5, "playing", 1}, part{1.5, "paused", 0}, part{3, "playing", 1},
+			part{1, "stopped", 0}, part{3, "playing", 1}, part{1.5, "playing", 0}, part{2, "playing", 1}),
+	}
+}
+
 var colors = regexp.MustCompile(`\x1b\[[0-9;]*m`)
 
 // checkFrame fails unless out is rows lines of cols Braille cells with nothing
@@ -346,6 +396,9 @@ var palette = [16]color.RGBA{
 	{0x41, 0x48, 0x68, 255}, {0xff, 0x89, 0x9d, 255}, {0xb9, 0xf2, 0x7c, 255}, {0xff, 0x9e, 0x64, 255},
 	{0x8d, 0xb0, 0xff, 255}, {0xc7, 0xa9, 0xff, 255}, {0xa4, 0xda, 0xff, 255}, {0xc0, 0xca, 0xf5, 255},
 }
+
+// black is the terminal background of the default theme.
+var black = color.RGBA{0, 0, 0, 255}
 
 // parse reads a frame the way a terminal would. Faint is drawn halfway to the
 // background.
