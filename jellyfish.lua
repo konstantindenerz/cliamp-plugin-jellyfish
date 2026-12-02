@@ -528,6 +528,7 @@ local function reset()
 		delay_at = 0,
 		delayed = filled(BANDS, 0),
 		last_bands = filled(BANDS, 0), -- the bands of the previous frame
+		clean = filled(BANDS, 0),
 		mid_bands = filled(BANDS, 0),
 
 		-- Kick, snare, hi-hat. A hit is a rise over bands from..to that
@@ -1277,6 +1278,14 @@ do
 	-- The last tick of a frame gets the bands as cliamp gave them, the ticks
 	-- before it get the bands on the way there.
 	function play(bands, steps)
+		-- A NaN or an infinity would spread through the levels into every
+		-- color. NaN fails both comparisons.
+		local clean = s.clean
+		for i = 1, BANDS do
+			local b = bands[i]
+			clean[i] = b > -huge and b < huge and b or 0
+		end
+		bands = clean
 		local last = s.last_bands
 		if not s.playing then
 			-- Nothing to ease from after a break.

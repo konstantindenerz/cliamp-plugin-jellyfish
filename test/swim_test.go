@@ -157,6 +157,22 @@ func TestPauseAndStop(t *testing.T) {
 	}
 }
 
+// Bands that are not numbers cliamp should ever send don't break the picture.
+func TestOddBands(t *testing.T) {
+	h := load(t, nil)
+	odd := [][10]float64{{math.NaN(), 1, 0.5}, {math.Inf(1), math.Inf(-1)}, {-3, 7, 0.2}}
+	for i := range 200 {
+		bands := music(128, float64(i)*tick, 1)
+		if i%10 == 5 {
+			bands = odd[i/10%len(odd)]
+		}
+		checkFrame(t, h.tick(bands, 12, 60, tick), 12, 60)
+	}
+	if v := h.swimmer(); math.IsNaN(v.y) || math.IsNaN(v.squeeze) {
+		t.Fatalf("%+v", v)
+	}
+}
+
 // A drop makes the jelly bloom and push off a few times in a row.
 func TestDropBlooms(t *testing.T) {
 	h := load(t, nil)
