@@ -83,6 +83,28 @@ func TestSwimsUp(t *testing.T) {
 	}
 }
 
+// It swims in curves: to both sides and towards the camera and away, and
+// still stays in view.
+func TestSwimsInCurves(t *testing.T) {
+	h := load(t, nil)
+	var lean, tip, near, far, off float64
+	for i := range 1200 {
+		h.tick(music(128, float64(i)*tick, 1), 40, 140, tick)
+		v := h.numbers("__path", 6)
+		lean = max(lean, math.Abs(v[3]))
+		tip = max(tip, math.Abs(v[4]))
+		near, far = max(near, v[2]), min(far, v[2])
+		off = max(off, math.Abs(v[0]-v[5]))
+	}
+	t.Logf("lean %.2f, tip %.2f, z from %.2f to %.2f, %.2f off the middle", lean, tip, far, near, off)
+	if lean < 0.4 || tip < 0.4 || near < 0.8 || far > -0.8 {
+		t.Errorf("the path is too straight: lean %.2f, tip %.2f, z from %.2f to %.2f", lean, tip, far, near)
+	}
+	if off > 1.2 {
+		t.Errorf("the jelly got %.2f bell radii off the middle", off)
+	}
+}
+
 // In silence it stops swimming and sinks a little.
 func TestRestsInSilence(t *testing.T) {
 	h := load(t, nil)
@@ -126,23 +148,22 @@ func TestPauseAndStop(t *testing.T) {
 	play(4)
 
 	// In a pause nobody strokes, but the jelly drifts and its tentacles
-	// sway. cliamp holds the frame number.
+	// sway. cliamp holds the frame number and renders every 200 ms, later
+	// every 1.5 s.
 	h.status = "paused"
 	before := h.swimmer()
-	last := h.tick([10]float64{}, 12, 60, tick)
-	changed := 0
-	for range 80 {
-		out := h.tick([10]float64{}, 12, 60, tick)
-		if out != last {
-			changed++
+	for _, every := range []float64{0.2, 1.5} {
+		last := h.tick([10]float64{}, 12, 60, every)
+		for range 10 {
+			out := h.tick([10]float64{}, 12, 60, every)
+			if out == last {
+				t.Fatalf("the picture stands still in a pause with frames every %.1f s", every)
+			}
+			last = out
 		}
-		last = out
 	}
 	if now := h.swimmer(); now.strokeAt != before.strokeAt {
 		t.Error("a stroke in the pause")
-	}
-	if changed < 60 {
-		t.Errorf("only %d of 80 frames move in the pause", changed)
 	}
 
 	// A stop holds the picture.
@@ -154,6 +175,25 @@ func TestPauseAndStop(t *testing.T) {
 		if h.tick([10]float64{}, 12, 60, tick) != still {
 			t.Fatal("the frame changes while stopped")
 		}
+	}
+}
+
+// Slow draws lower the level of detail, fast ones bring it back.
+func TestLevelOfDetail(t *testing.T) {
+	h := load(t, nil)
+	h.cost = 0.035
+	for i := range 40 {
+		checkFrame(t, h.tick(music(128, float64(i)*tick, 1), 40, 140, tick), 40, 140)
+	}
+	if lod := h.numbers("__lod", 1)[0]; lod != 4 {
+		t.Errorf("level of detail %v after slow draws, want 4", lod)
+	}
+	h.cost = 0
+	for i := range 40 {
+		checkFrame(t, h.tick(music(128, float64(40+i)*tick, 1), 40, 140, tick), 40, 140)
+	}
+	if lod := h.numbers("__lod", 1)[0]; lod != 1 {
+		t.Errorf("level of detail %v after fast draws, want 1", lod)
 	}
 }
 
@@ -272,14 +312,19 @@ func TestLongRun(t *testing.T) {
 	}
 }
 
-// cliamp gives render 50 ms. A full-screen frame should stay well below that.
+// cliamp gives render 50 ms. A full-screen frame should stay well below that,
+// also on a big screen.
 func BenchmarkFullScreen(b *testing.B) {
-	h := load(b, nil)
-	for i := range 200 {
-		h.tick(music(128, float64(i)*tick, 1), 40, 140, tick)
-	}
-	b.ResetTimer()
-	for i := range b.N {
-		h.tick(music(128, float64(200+i)*tick, 1), 40, 140, tick)
+	for _, size := range []struct{ cols, rows int }{{140, 40}, {300, 90}} {
+		b.Run(fmt.Sprintf("%dx%d", size.cols, size.rows), func(b *testing.B) {
+			h := load(b, nil)
+			for i := range 200 {
+				h.tick(music(128, float64(i)*tick, 1), size.rows, size.cols, tick)
+			}
+			b.ResetTimer()
+			for i := range b.N {
+				h.tick(music(128, float64(200+i)*tick, 1), size.rows, size.cols, tick)
+			}
+		})
 	}
 }

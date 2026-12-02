@@ -401,6 +401,8 @@ local LAPPETS, LAPPET = 16, 0.035 -- scallops along the rim
 local WOBBLE = 0.03
 local RIM_Y = -HEIGHT * cos(ARC) -- how far the rim hangs below the middle
 
+local FOCAL = 8 -- distance of the camera from the big jelly, in bell radii
+
 -- Tentacles hang from the rim, four oral arms from under the middle. Both are
 -- chains of nodes in the world, so they trail behind the bell.
 local TENTACLE_LEN, TENTACLE_NODES = 2.7, 16
@@ -427,7 +429,7 @@ local function new_rope(n, length, angle, band)
 end
 
 -- A jelly lives in a layer at depth d: 1 for the big one, less for those
--- further back. x and y are in that layer, in bell radii of the big one.
+-- further back. x, y and z are in that layer, in bell radii of the big one.
 local function new_jelly(seed, size, depth, tentacles, nodes, ramp)
 	local j = {
 		seed = seed,
@@ -436,11 +438,23 @@ local function new_jelly(seed, size, depth, tentacles, nodes, ramp)
 		ramp = ramp,
 		x = 0,
 		y = 0,
+		z = 0, -- towards the camera
 		vx = 0,
 		vy = 0,
+		vz = 0,
+		-- Its axis leans sideways by heading and tips towards the camera by
+		-- tip. Each stroke sets a new aim for both, and the jelly turns to
+		-- it while it glides, so it swims in curves.
 		heading = 0,
-		ch = 1, -- cos and sin of the heading
+		tip = 0,
+		aim_heading = 0,
+		aim_tip = 0,
+		strokes = 0,
+		turn_at = 1, -- stroke that picks the next aim
+		ch = 1, -- cos and sin of heading and tip
 		sh = 0,
+		ct = 1,
+		st = 0,
 		spin = hash(seed, 1) * TAU,
 		stroke_at = -huge,
 		peak = 0, -- squeeze at the end of the contraction
@@ -471,7 +485,6 @@ local function reset()
 		playing = false,
 		mute = 0, -- s left in which hits are ignored
 		has_prev = false,
-		last_kick = -huge,
 
 		-- Tempo. flux is a ring of the onset strength per tick, the newest
 		-- at flux_head. beat is the period in s (0 = none yet), beat_at the
@@ -511,7 +524,6 @@ local function reset()
 		beat_phase = 0,
 
 		kick_at = -huge,
-		kick_strength = 0,
 		snare_at = -huge,
 		snare_side = 0,
 		hat_count = 0,
@@ -571,7 +583,6 @@ local function reset()
 	for i = 1, COMPANY do
 		local j = new_jelly(i * 7 + 3, 0.32 + 0.12 * hash(i, 5), 0.55 + 0.2 * hash(i, 6), 8, 9, SMALL)
 		j.x, j.y = (hash(i, 7) - 0.5) * 6, (hash(i, 8) - 0.6) * 4
-		j.home = j.x
 		s.company[i] = j
 	end
 end
@@ -581,7 +592,7 @@ reset()
 -- Swimming -------------------------------------------------------------
 
 -- stroke makes a jelly push off, swim moves all of them by a tick.
-local stroke, swim, bell_point, ring_state
+local stroke, swim, bell_point, orient, ring_state
 
 do
 	local CONTRACT, RELAX = 0.3, 0.8 -- s of a stroke
@@ -590,10 +601,14 @@ do
 	local DRAG = 2.2 -- per second
 	local SINK = 0.18 -- bell radii/s² down when it doesn't swim
 	local SPIN = 0.1 -- rad/s around its axis
-	local TILT = 0.5 -- most it leans
-	local K_HEAD = 1 - exp(-1.2 * TICK)
-	local K_CAM_Y, K_CAM_X = 1 - exp(-2.4 * TICK), 1 - exp(-0.8 * TICK)
+	-- Most it leans sideways and tips towards or away from the camera, and
+	-- most it aims for with a stroke.
+	local LEAN, TIP = 0.8, 0.7
+	local AIM_LEAN, AIM_TIP = 0.7, 0.6
+	local K_TURN = 1 - exp(-0.9 * TICK)
+	local K_CAM_Y, K_CAM_X = 1 - exp(-2.4 * TICK), 1 - exp(-0.35 * TICK)
 	local K_PACE = 1 - exp(-0.6 * TICK)
+	local NEAR, FAR = 2, -3 -- how close it comes and how far it goes
 
 	-- The water: drag per tick, a slow sinking and a current that sways
 	-- the chains, more with the band of each tentacle.
@@ -620,7 +635,7 @@ do
 	end
 
 	-- A point on the surface of the bell at latitude f and angle a, in the
-	-- body of j: before the heading, in its own bell radii.
+	-- body of j: before it leans and tips, in its own bell radii.
 	function bell_point(j, f, a)
 		local c = j.c
 		local t = f * (ARC + CURL * c)
@@ -630,17 +645,35 @@ do
 		return r * cos(a), -HEIGHT * (1 + STRETCH * c) * cos(t), r * sin(a)
 	end
 
+	-- Turns a point of the body of j into an offset from its middle in the
+	-- world: tipped, leaned and scaled to its size.
+	function orient(j, x, y, z)
+		local y1, z1 = y * j.ct - z * j.st, y * j.st + z * j.ct
+		return (x * j.ch - y1 * j.sh) * j.size, (x * j.sh + y1 * j.ch) * j.size, z1 * j.size
+	end
+
 	function stroke(j, strength)
 		j.from = j.c
 		j.peak = max(j.c, strength)
 		j.stroke_at = s.time
+		-- A real jelly steers by squeezing one side harder. Here every two
+		-- to four strokes pick the next direction, and the jelly swims a
+		-- curve towards it.
+		j.strokes = j.strokes + 1
+		if j.strokes >= j.turn_at then
+			local n = j.strokes + j.seed * 7
+			j.turn_at = j.strokes + 2 + floor(hash(n, 50) * 3)
+			j.aim_heading = (2 * hash(n, 51) - 1) * AIM_LEAN
+			j.aim_tip = (2 * hash(n, 52) - 1) * AIM_TIP
+		end
 		-- The water the bell pushes out rolls up into a ring.
 		s.ring_count = s.ring_count + 1
 		local ring = s.rings[s.ring_count % #s.rings + 1]
-		local rim = j.size * RIM_Y
-		ring.x, ring.y = j.x - j.sh * rim, j.y + j.ch * rim
-		ring.dx, ring.dy = -j.sh, j.ch
-		ring.ch, ring.sh = j.ch, j.sh
+		local rx, ry, rz = orient(j, 0, RIM_Y, 0)
+		local ax, ay, az = orient(j, 0, 1, 0)
+		ring.x, ring.y, ring.z = j.x + rx, j.y + ry, j.z + rz
+		ring.dx, ring.dy, ring.dz = ax / j.size, ay / j.size, az / j.size
+		ring.ch, ring.sh, ring.ct, ring.st = j.ch, j.sh, j.ct, j.st
 		ring.size, ring.depth, ring.at, ring.strength = j.size, j.depth, s.time, strength
 	end
 
@@ -683,28 +716,41 @@ do
 		end
 	end
 
-	local function move_jelly(j, target, active)
+	-- lean is added to the aim of the heading, to keep j in view.
+	local function move_jelly(j, lean, active)
 		local age = s.time - j.stroke_at
 		j.c = squeeze(j, age)
 		local thrust = active and age < CONTRACT and THRUST * j.peak or 0
-		j.heading = j.heading + (max(-TILT, min(TILT, target)) - j.heading) * K_HEAD
-		j.ch, j.sh = cos(j.heading), sin(j.heading)
-		j.vx = (j.vx + j.sh * thrust * TICK) * (1 - DRAG * TICK)
-		j.vy = (j.vy - j.ch * thrust * TICK + SINK * TICK) * (1 - DRAG * TICK)
-		j.x, j.y = j.x + j.vx * j.size * TICK, j.y + j.vy * j.size * TICK
+
+		-- Turning back is part of the aim: away from the camera when it came
+		-- close, and the other way round.
+		local heading = max(-LEAN, min(LEAN, j.aim_heading + lean))
+		local tip = max(-TIP, min(TIP, j.aim_tip + 0.3 * j.z))
+		j.heading = j.heading + (heading - j.heading) * K_TURN
+		j.tip = j.tip + (tip - j.tip) * K_TURN
+		j.ch, j.sh, j.ct, j.st = cos(j.heading), sin(j.heading), cos(j.tip), sin(j.tip)
+
+		-- It pushes along its axis, which points up out of the apex.
+		local push = thrust * TICK
+		local slow = 1 - DRAG * TICK
+		j.vx = (j.vx + j.sh * j.ct * push) * slow
+		j.vy = (j.vy - j.ch * j.ct * push + SINK * TICK) * slow
+		j.vz = (j.vz - j.st * push) * slow
+		local move = j.size * TICK
+		j.x, j.y = j.x + j.vx * move, j.y + j.vy * move
+		j.z = max(FAR, min(NEAR, j.z + j.vz * move))
 		j.spin = j.spin + SPIN * TICK
 
-		local size, ch, sh = j.size, j.ch, j.sh
 		for _, r in ipairs(j.tentacles) do
-			local bx, by, bz = bell_point(j, 1, r.angle)
-			move_rope(j, r, j.x + (bx * ch - by * sh) * size, j.y + (bx * sh + by * ch) * size, bz * size,
-				SWAY + SWAY_LOUD * s.level[r.band])
+			local bx, by, bz = orient(j, bell_point(j, 1, r.angle))
+			move_rope(j, r, j.x + bx, j.y + by, j.z + bz, SWAY + SWAY_LOUD * s.level[r.band])
 		end
 		local under = RIM_Y * 0.5
 		for _, r in ipairs(j.arms) do
 			local a = r.angle + j.spin
-			local bx, bz = ARM_FROM * (1 - SQUEEZE * j.c) * cos(a), ARM_FROM * sin(a)
-			move_rope(j, r, j.x + (bx * ch - under * sh) * size, j.y + (bx * sh + under * ch) * size, bz * size, SWAY)
+			local reach = ARM_FROM * (1 - SQUEEZE * j.c)
+			local bx, by, bz = orient(j, reach * cos(a), under, reach * sin(a))
+			move_rope(j, r, j.x + bx, j.y + by, j.z + bz, SWAY)
 		end
 	end
 
@@ -722,7 +768,9 @@ do
 	end
 
 	local function wrap(j, index)
-		local d = j.depth
+		-- Further away it covers less of the panel, so the view reaches
+		-- further at its depth.
+		local d = j.depth * FOCAL / (FOCAL - j.z)
 		-- Where it comes in: above the panel with all of its tentacles, or
 		-- just below it. It leaves a bit further out, so it doesn't bounce.
 		local top = s.cam_y - s.view_up / d - j.size * (TENTACLE_LEN * 1.2 + 1)
@@ -743,17 +791,18 @@ do
 	-- active is false during a pause: nobody strokes, everybody drifts.
 	function swim(active)
 		local hero = s.hero
-		local t = s.time
-		-- It leans a little now and then, and back towards the middle.
-		local lean = 0.3 * sin(t * 0.13) + 0.15 * sin(t * 0.31 + 1) - 0.3 * hero.x
-		move_jelly(hero, lean, active)
+		-- The camera follows it sideways only loosely, so its curves show.
+		-- When it gets too far off the middle it turns back.
+		move_jelly(hero, -0.2 * (hero.x - s.cam_x), active)
 		for i, j in ipairs(s.company) do
-			if active and t >= j.due then
+			-- An answer that was due in a pause is dropped.
+			if s.time >= j.due or not active then
+				if active then
+					stroke(j, 0.8)
+				end
 				j.due = huge
-				stroke(j, 0.8)
 			end
-			local drift = 0.35 * sin(t * 0.17 + j.seed) - 0.1 * (j.x - j.home)
-			move_jelly(j, drift, active)
+			move_jelly(j, 0, active)
 			wrap(j, i)
 		end
 		-- The camera rises at the pace of the jelly and closes in on it, so
@@ -1156,9 +1205,8 @@ do
 					end
 					if o == kick then
 						-- A ring of light runs down the bell.
-						s.kick_at, s.kick_strength = s.clock, strength
+						s.kick_at = s.clock
 						thump(strength)
-						s.last_kick = s.clock
 						if s.confidence < 0.5 and s.time - s.hero.stroke_at >= KICK_GAP then
 							push_off(0.6 + 0.4 * strength)
 						end
@@ -1288,9 +1336,13 @@ do
 		bands = clean
 		local last = s.last_bands
 		if not s.playing then
-			-- Nothing to ease from after a break.
+			-- Nothing to ease from after a break, and nothing from before it
+			-- to play late.
 			for i = 1, BANDS do
 				last[i] = bands[i]
+				for _, slot in ipairs(s.delay_ring) do
+					slot[i] = bands[i]
+				end
 			end
 		end
 		for i = 1, steps - 1 do
@@ -1318,7 +1370,7 @@ end
 
 -- Drawing ----------------------------------------------------------------
 
-local draw, resize
+local draw, resize, clear
 local lod = 1 -- level of detail: 1 draws everything, higher numbers less
 
 do
@@ -1383,6 +1435,7 @@ do
 	local cell_x, dot_x, cell_y, dot_y = {}, {}, {}, {}
 	local out, chunks = {}, {}
 	local CHUNK = 1000
+	local BLANK = {} -- BLANK[n] is n empty cells
 
 	-- Per-frame state.
 	local w, h, cols, rows -- panel size in dots and in cells
@@ -1394,8 +1447,21 @@ do
 	local gx, gy, gz = {}, {}, {}
 	local px, py = {}, {}
 
+	function clear()
+		for i = 1, rows * cols do
+			dots[i], inks[i], levels[i] = 0, 0, -huge
+		end
+		for i = 1, rows * (cols + 1) do
+			glow[i], pink[i] = 0, 0
+		end
+	end
+
 	function resize(lines, columns)
 		cols, rows, w, h = columns, lines, columns * 2, lines * 4
+		for k = #BLANK + 1, cols do
+			BLANK[k] = string.rep(GLYPH[0], k)
+		end
+		clear()
 		for x = 0, w - 1 do
 			cell_x[x], dot_x[x] = floor(x / 2), x % 2
 		end
@@ -1505,20 +1571,31 @@ do
 		end
 	end
 
-	-- Draws a chain as a line through its nodes, ox, oy the middle of its
-	-- jelly on the panel, k dots per bell radius.
-	local function draw_rope(j, r, ox, oy, k, ramp, dim, lit_at)
+	-- put turns an offset from the middle of the thing being drawn into a
+	-- place on the panel, and returns how far it is towards the camera.
+	-- Everything is in perspective: a jelly that comes closer grows, and
+	-- its near side is a bit larger than its far side. aim sets the thing.
+	local base_x, base_y, base_z, base_k
+	local function aim(x, y, z, depth)
+		base_x, base_y, base_z, base_k = x - s.cam_x, y - s.cam_y, z, unit * depth * FOCAL
+	end
+	local function put(wx, wy, wz)
+		local vy, vz = wy * CP + wz * SP, wz * CP - wy * SP
+		local k = base_k / max(FOCAL / 4, FOCAL - base_z - vz)
+		return half_w + (base_x + wx) * k, mid_y + (base_y + vy) * k, vz
+	end
+
+	-- Draws a chain as a line through its nodes.
+	local function draw_rope(j, r, ramp, dim, lit_at)
 		local x, y, z = r.x, r.y, r.z
 		local n = r.n
 		local loud = s.level[r.band]
 		local x0, y0
 		for i = 1, n do
-			local lx, ly, lz = x[i] - j.x, y[i] - j.y, z[i]
-			local x1, y1 = ox + lx * k, oy + (ly * CP + lz * SP) * k
+			local x1, y1, front = put(x[i] - j.x, y[i] - j.y, z[i] - j.z)
 			if i > 1 then
 				local along = (i - 1) / (n - 1)
-				local front = (lz * CP - ly * SP) / j.size
-				local level = 4 + floor(1.2 * front + 1.5 * loud + 0.5 - 2.5 * along) - dim
+				local level = 4 + floor(1.2 * front / j.size + 1.5 * loud + 0.5 - 2.5 * along) - dim
 				local color = ink(ramp, along, level)
 				if lit_at and abs(along - lit_at) < 0.08 then
 					color, level = ink(HOT, 0, LIT), LIT - dim
@@ -1530,15 +1607,14 @@ do
 	end
 
 	-- An oral arm: a ribbon of three strands that ruffle around the chain.
-	local function draw_arm(j, r, ox, oy, k, ramp, dim)
+	local function draw_arm(j, r, k, ramp, dim)
 		local x, y, z = r.x, r.y, r.z
 		local n = r.n
 		local time = s.time
 		for strand = -1, 1 do
 			local x0, y0
 			for i = 1, n do
-				local lx, ly, lz = x[i] - j.x, y[i] - j.y, z[i]
-				local cx, cy = ox + lx * k, oy + (ly * CP + lz * SP) * k
+				local cx, cy, front = put(x[i] - j.x, y[i] - j.y, z[i] - j.z)
 				-- Across the chain, from the node before to the one after.
 				local a, b = max(1, i - 1), min(n, i + 1)
 				local tx, ty = x[b] - x[a], y[b] - y[a]
@@ -1548,9 +1624,8 @@ do
 					* (0.6 + 0.4 * sin(i * 1.9 + time * 2.1 + strand * 2 + r.phase))
 				local x1, y1 = cx - ty / len * width * strand, cy + tx / len * width * strand
 				if i > 1 then
-					local front = (lz * CP - ly * SP) / j.size
-					seg(x0, y0, x1, y1, ink(ramp, along, 4 + floor(front + 0.5) - (strand == 0 and 0 or 1) - dim),
-						4 - dim)
+					local level = 4 + floor(front / j.size + 0.5) - (strand == 0 and 0 or 1) - dim
+					seg(x0, y0, x1, y1, ink(ramp, along, level), 4 - dim)
 				end
 				x0, y0 = x1, y1
 			end
@@ -1559,14 +1634,11 @@ do
 
 	-- Four horseshoes inside the bell, around its axis, the way a moon jelly
 	-- has them. Their glow is the pink in the middle.
-	local function draw_core(j, ox, oy, k, dim, bloom)
-		local size, c, ch, sh = j.size, j.c, j.ch, j.sh
+	local function draw_core(j, bloom)
+		local c = j.c
 		local y = -HEIGHT * 0.35 * (1 + STRETCH * c)
 		local reach = 0.4 * (1 - SQUEEZE * c)
-		local level = 5 + floor(2 * s.level[1] + 0.5) - dim
-		if bloom then
-			level = LIT - dim
-		end
+		local level = bloom and LIT or 5 + floor(2 * s.level[1] + 0.5)
 		for q = 0, 3 do
 			local at = j.spin + (q + 0.5) * pi / 2
 			local mx, mz = reach * cos(at), reach * sin(at)
@@ -1576,9 +1648,7 @@ do
 				for i = 0, 12 do
 					-- The gap of the horseshoe faces the axis.
 					local a = at + pi + 0.8 + i / 12 * (TAU - 1.6)
-					local bx, bz = mx + radius * cos(a), mz + radius * sin(a)
-					local wx, wy, wz = (bx * ch - y * sh) * size, (bx * sh + y * ch) * size, bz * size
-					local x1, y1 = ox + wx * k, oy + (wy * CP + wz * SP) * k
+					local x1, y1 = put(orient(j, mx + radius * cos(a), y, mz + radius * sin(a)))
 					if i > 0 then
 						seg(x0, y0, x1, y1, ink(CORE, i / 12, level - loop), level - loop)
 					end
@@ -1594,31 +1664,32 @@ do
 
 	-- Draws jelly j. dim takes that many levels off all its colors.
 	local function draw_jelly(j, dim)
-		local d = j.depth
-		local k = unit * d
-		local ox, oy = half_w + (j.x - s.cam_x) * k, mid_y + (j.y - s.cam_y) * k
+		aim(j.x, j.y, j.z, j.depth)
+		local ox, oy = put(0, 0, 0)
 		local size = j.size
+		local k = base_k / (FOCAL - j.z)
 		local reach = size * k * (TENTACLE_LEN * 1.25 + 1.5)
 		if ox < -reach or ox > w + reach or oy < -reach or oy > h + reach then
 			return
 		end
+		-- Far off it fades a little.
+		dim = dim + (j.z < -1.2 and 1 or 0)
 		local bloom = s.drop > 0.3
 		local ramp = j.ramp == BELL and bloom and BLOOM or j.ramp
-		local ch, sh = j.ch, j.sh
 		local around, latitudes = AROUND[lod], LATITUDES[lod]
 		local hero = j == s.hero
 		if not hero then
 			around, latitudes = floor(around / 2), floor(latitudes / 2)
 		end
 
-		-- The grid of the bell: latitude 0 is the apex, around wraps.
+		-- The grid of the bell: latitude 0 is the apex, around wraps. gz is
+		-- -1 at the back of the bell and 1 at its front.
 		for row = 0, latitudes do
 			local f = row / latitudes
 			for m = 1, around do
-				local bx, by, bz = bell_point(j, f, (m - 1) / around * TAU)
-				local wx, wy, wz = (bx * ch - by * sh) * size, (bx * sh + by * ch) * size, bz * size
+				local x, y, front = put(orient(j, bell_point(j, f, (m - 1) / around * TAU)))
 				local at = row * around + m
-				gx[at], gy[at], gz[at] = ox + wx * k, oy + (wy * CP + wz * SP) * k, (wz * CP - wy * SP) / size
+				gx[at], gy[at], gz[at] = x, y, front / size
 			end
 		end
 
@@ -1645,16 +1716,16 @@ do
 		for i, r in ipairs(j.tentacles) do
 			if not r.fresh then
 				local lit = snare and i % 2 == s.snare_side and snare
-				draw_rope(j, r, ox, oy, k, hero and TENTACLE or SMALL, dim, lit or nil)
+				draw_rope(j, r, hero and TENTACLE or SMALL, dim, lit)
 			end
 		end
 		for _, r in ipairs(j.arms) do
 			if not r.fresh then
-				draw_arm(j, r, ox, oy, k, hero and ARM or SMALL, dim)
+				draw_arm(j, r, k, hero and ARM or SMALL, dim)
 			end
 		end
 		if hero then
-			draw_core(j, ox, oy, k, dim, bloom)
+			draw_core(j, bloom)
 		end
 
 		-- Every third ring of the grid, and the rim. Their back half is
@@ -1707,10 +1778,8 @@ do
 		for g = 1, GLITTER[lod] do
 			if hash(g + turn * 0.731, 36) < share then
 				local f = glitter_f[g]
-				local bx, by, bz = bell_point(j, f, glitter_a[g])
-				local wx, wy, wz = (bx * ch - by * sh) * size, (bx * sh + by * ch) * size, bz * size
-				if wz * CP - wy * SP > 0 then
-					local x, y = ox + wx * k, oy + (wy * CP + wz * SP) * k
+				local x, y, front = put(orient(j, bell_point(j, f, glitter_a[g])))
+				if front > 0 then
 					if hash(g, 37 + s.hat_count % 5) < flash * 0.5 then
 						dot(x, y, ink(HOT, 0, LIT), LIT)
 					else
@@ -1722,25 +1791,21 @@ do
 	end
 
 	-- The rings of water the strokes leave behind: dotted ellipses that
-	-- sink away from the bell and widen.
+	-- sink away from the bell and widen, tilted like the bell was.
 	local function draw_rings()
 		for _, ring in ipairs(s.rings) do
 			local back, radius, left = ring_state(s.time - ring.at)
 			if back then
-				local k = unit * ring.depth
 				local size = ring.size
-				local cx = half_w + (ring.x + ring.dx * back * size - s.cam_x) * k
-				local cy = mid_y + (ring.y + ring.dy * back * size - s.cam_y) * k
+				back = back * size
+				aim(ring.x + ring.dx * back, ring.y + ring.dy * back, ring.z + ring.dz * back, ring.depth)
 				local level = floor(1 + 2.5 * left * ring.strength * (ring.depth == 1 and 1 or 0.5))
 				local color = ink(BELL, 1, level)
-				local n = 36
 				local x0, y0
-				for i = 0, n do
-					local a = i / n * TAU
-					local bx, bz = radius * cos(a) * size, radius * sin(a) * size
-					local x1 = cx + bx * ring.ch * k
-					local y1 = cy + (bx * ring.sh * CP + bz * SP) * k
-					if i > 0 and i % 2 == 0 then
+				for i = 0, 36 do
+					local a = i / 36 * TAU
+					local x1, y1 = put(orient(ring, radius * cos(a), 0, radius * sin(a)))
+					if i % 2 == 0 and i > 0 then
 						seg(x0, y0, x1, y1, color, level)
 					end
 					x0, y0 = x1, y1
@@ -1793,37 +1858,61 @@ do
 		local n, c, d, joined = 0, 0, 0, 0
 		for row = 1, rows do
 			local color, lit, sum_a, sum_b = 0, 0, 0, 0
+			-- Most cells are empty and keep the glow of the one before.
+			-- Those go out in runs.
+			local blank = 0
 			for _ = 1, cols do
 				c, d = c + 1, d + 1
-				if glow_on then
-					sum_a, sum_b = sum_a + glow[d], sum_b + pink[d]
-					local a = floor(min(1, sum_a * gain) * GLOW_LEVELS + 0.5)
-					local b = floor(min(1, sum_b * gain) * CORE_LEVELS + 0.5)
-					local key = a * (CORE_LEVELS + 1) + b
-					if key ~= lit then
+				local mask, more_a, more_b = dots[c], glow[d], pink[d]
+				if mask == 0 and more_a == 0 and more_b == 0 then
+					blank = blank + 1
+				else
+					if blank > 0 then
 						n = n + 1
-						out[n] = ramp[key]
-						lit = key
+						out[n] = BLANK[blank]
+						blank = 0
 					end
-				end
-				local mask = dots[c]
-				if mask ~= 0 and inks[c] ~= color then
-					-- Two colors can share a sequence.
-					if COLOR[inks[c]] ~= COLOR[color] then
-						n = n + 1
-						out[n] = COLOR[inks[c]]
+					if more_a ~= 0 or more_b ~= 0 then
+						glow[d], pink[d] = 0, 0
+						sum_a, sum_b = sum_a + more_a, sum_b + more_b
+						local a = floor(min(1, sum_a * gain) * GLOW_LEVELS + 0.5)
+						local b = floor(min(1, sum_b * gain) * CORE_LEVELS + 0.5)
+						local key = a * (CORE_LEVELS + 1) + b
+						if key ~= lit then
+							n = n + 1
+							out[n] = ramp[key]
+							lit = key
+						end
 					end
-					color = inks[c]
-				end
-				n = n + 1
-				out[n] = GLYPH[mask]
-				if n >= CHUNK then
-					joined = joined + 1
-					chunks[joined] = table.concat(out, "", 1, n)
-					n = 0
+					if mask ~= 0 then
+						-- The cell is read, so it is cleared for the next
+						-- frame right here.
+						local i = inks[c]
+						dots[c], levels[c] = 0, -huge
+						if i ~= color then
+							-- Two colors can share a sequence.
+							if COLOR[i] ~= COLOR[color] then
+								n = n + 1
+								out[n] = COLOR[i]
+							end
+							color = i
+						end
+					end
+					n = n + 1
+					out[n] = GLYPH[mask]
+					if n >= CHUNK then
+						joined = joined + 1
+						chunks[joined] = table.concat(out, "", 1, n)
+						n = 0
+					end
 				end
 			end
+			if blank > 0 then
+				n = n + 1
+				out[n] = BLANK[blank]
+			end
 			d = d + 1
+			glow[d], pink[d] = 0, 0
 			if color ~= 0 or lit ~= 0 then
 				n = n + 1
 				out[n] = RESET
@@ -1838,12 +1927,11 @@ do
 		return table.concat(chunks, "", 1, joined)
 	end
 
-	function draw()
-		for i = 1, rows * cols do
-			dots[i], inks[i], levels[i] = 0, 0, -huge
-		end
-		for i = 1, rows * (cols + 1) do
-			glow[i], pink[i] = 0, 0
+	-- encode leaves the cells empty for the next frame. A draw that was
+	-- cut off didn't get there, so then they are cleared here.
+	function draw(fresh)
+		if fresh then
+			clear()
 		end
 		thump, snap = min(1.5, s.thump * PULSE), min(1.5, s.snap * PULSE)
 		draw_snow()
@@ -1862,6 +1950,9 @@ end
 local FRAME = 0.05 -- assumed time between two frames when the clock is no help
 local MAX_GAP = 0.25 -- a longer wait than this is a break, not a slow frame
 local MAX_STEPS = 4
+-- In a pause cliamp renders every 200 ms, later every 1.5 s. The jelly
+-- drifts on, at most this far per frame.
+local PAUSE_GAP, PAUSE_STEPS = 0.25, 10
 local DRAW_GAP = 0.04 -- s between two draws
 
 -- cliamp gives render 50 ms and keeps the old frame if it takes longer. Two
@@ -1874,10 +1965,12 @@ local last_at, last_frame, backlog = nil, nil, 0
 local text, text_rows, text_cols -- the last frame drawn, and its size
 local dirty, drawing, drawn_at, slow_draws = true, false, 0, 0
 
+-- init keeps the level of detail: the terminal is still as fast or slow.
 function p:init()
 	reset()
 	text_rows, text_cols = nil, nil
 	last_at, last_frame, backlog, dirty = nil, nil, 0, true
+	slow_draws = 0
 end
 
 function p:render(bands, frame, rows, cols)
@@ -1888,6 +1981,11 @@ function p:render(bands, frame, rows, cols)
 
 	local now = os.clock() -- wall time in cliamp's Lua VM
 	local state = cliamp.player.state()
+	-- The simulation needs to know how much the panel shows.
+	if rows ~= text_rows or cols ~= text_cols then
+		resize(rows, cols)
+		text, text_rows, text_cols = nil, rows, cols
+	end
 	if state == "stopped" then
 		s.playing, last_at = false, nil
 	elseif state == "paused" or frame ~= last_frame then
@@ -1895,13 +1993,16 @@ function p:render(bands, frame, rows, cols)
 		-- example. The bands are only new when the frame number is. A pause
 		-- holds the frame number.
 		local dt = last_at and now - last_at or FRAME
-		if dt <= 0 or dt > MAX_GAP then
+		local most = MAX_STEPS
+		if state == "paused" then
+			dt, most = dt > 0 and min(dt, PAUSE_GAP) or FRAME, PAUSE_STEPS
+		elseif dt <= 0 or dt > MAX_GAP then
 			dt = FRAME
 			s.playing = false
 		end
 		last_at, last_frame = now, frame
 		backlog = backlog + dt
-		local steps = min(MAX_STEPS, floor((backlog + 1e-6) / TICK))
+		local steps = min(most, floor((backlog + 1e-6) / TICK))
 		backlog = backlog - steps * TICK
 		if backlog > TICK then
 			backlog = 0
@@ -1916,20 +2017,17 @@ function p:render(bands, frame, rows, cols)
 		dirty = dirty or steps > 0
 	end
 
-	if rows ~= text_rows or cols ~= text_cols then
-		resize(rows, cols)
-		text, text_rows, text_cols = nil, rows, cols
-	end
 	if theme_changed then
 		text, theme_changed = nil, false
 	end
 	-- cliamp shows 20 frames a second, so drawing more often is wasted.
-	if not text or dirty and now - drawn_at > DRAW_GAP then
-		if drawing then
+	if not text or dirty and now - drawn_at >= DRAW_GAP then
+		local cut = drawing
+		if cut then
 			lod = min(MAX_LOD, lod + 1) -- cliamp cut the last draw off
 		end
 		drawing = true
-		text = draw()
+		text = draw(cut)
 		drawing = false
 		local took = os.clock() - now
 		slow_draws = took > SLOW and slow_draws + 1 or 0

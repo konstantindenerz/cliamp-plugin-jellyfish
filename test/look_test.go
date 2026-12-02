@@ -76,7 +76,7 @@ func TestGallery(t *testing.T) {
 		h := load(t, map[string]string{"theme": th.name})
 		out := ""
 		for i, s := range scenes()["music"] {
-			if float64(i)*tick > 6.2 {
+			if float64(i)*tick > 8.6 {
 				break
 			}
 			out = h.tick(s.bands, rows, cols, tick)

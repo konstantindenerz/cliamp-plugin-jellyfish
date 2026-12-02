@@ -26,11 +26,13 @@ const (
 
 // peek is appended to the plugin source so the tests can read its locals.
 const peek = `
-function __peek() return s.last_kick, s.beat, s.confidence, s.hero.stroke_at, s.hero.y, s.hero.c end
-function __hits() return s.last_kick, s.snare_at, s.hat_count end
+function __peek() return s.kick_at, s.beat, s.confidence, s.hero.stroke_at, s.hero.y, s.hero.c end
+function __hits() return s.kick_at, s.snare_at, s.hat_count end
 function __thump() return s.thump end
 function __drop() return s.drop end
 function __offset() return s.hero.x - s.cam_x, s.hero.y - s.cam_y end
+function __lod() return lod end
+function __path() return s.hero.x, s.hero.y, s.hero.z, s.hero.heading, s.hero.tip, s.cam_x end
 function __ropes()
 	local lo, hi = 0, 0
 	for _, j in ipairs({ s.hero, unpack(s.company) }) do
@@ -56,6 +58,7 @@ type host struct {
 	meta   *lua.LTable // argument of plugin.register
 	plugin *lua.LTable // and what it returned
 	clock  float64     // os.clock, in seconds
+	cost   float64     // added to the clock by each call of os.clock, to make a render slow
 	status string      // cliamp.player.state
 	frame  int
 
@@ -99,6 +102,7 @@ func start(t testing.TB, config map[string]string, store map[string]lua.LValue, 
 		system.RawSetString(name, lua.LNil)
 	}
 	system.RawSetString("clock", L.NewFunction(func(L *lua.LState) int {
+		h.clock += h.cost
 		L.Push(lua.LNumber(h.clock))
 		return 1
 	}))

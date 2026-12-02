@@ -2,7 +2,7 @@
 
 A music visualizer plugin for [cliamp](https://github.com/bjarneo/cliamp): a glowing jellyfish that swims to the beat. It is drawn with Braille dots, the glow of its bell is a background tint behind them.
 
-The jelly strokes on the beat and glides in between, and the camera rises with it through the marine snow. A real jellyfish strokes about once a second, so this one never strokes faster than that: at 75 BPM it strokes on every beat, at 128 BPM on every second beat, at 174 BPM on every fourth. The beats in between go into its light. So lo-fi gives you a calm jelly with long glides, and drum and bass a calm jelly that flickers. On top of that:
+The jelly strokes on the beat and glides in between, and the camera rises with it through the marine snow. It swims in curves: every few strokes it picks a new direction and turns towards it while it glides, to the sides and also towards you and away, so it grows and shrinks and you see its bell from above or from below. A real jellyfish strokes about once a second, so this one never strokes faster than that: at 75 BPM it strokes on every beat, at 128 BPM on every second beat, at 174 BPM on every fourth. The beats in between go into its light. So lo-fi gives you a calm jelly with long glides, and drum and bass a calm jelly that flickers. On top of that:
 
 - a kick runs a ring of light down the bell
 - a snare sends light down the tentacles, one half of them at a time
@@ -104,9 +104,9 @@ A color can also be a palette index (0-255) instead of `#rrggbb`. Such a color f
 
 - The beat detection is the one of [Hack the Gibson](https://github.com/konstantindenerz/cliamp-plugin-hack-the-gibson). The tempo comes from how the whole spectrum rises and falls, and it is folded into 85 to 170 BPM, or 55 to 110 BPM for calm music (next to nothing above 6 kHz, like lo-fi). A stroke then takes as many beats as it needs to last 0.8 s, or 0.6 s for calm music.
 - Until the tempo is found it strokes on kicks, and to music without drums it strokes slowly on its own. In silence it stops and sinks.
-- cliamp gives a plugin 50 ms per frame. A full-screen frame at 140x40 takes about 15 ms on an Apple M-series CPU. If frames get slow, the plugin draws less detail to keep up.
+- cliamp gives a plugin 50 ms per frame. A full-screen frame takes about 14 ms at 140x40 and 21 ms at 300x90 on an Apple M4 Max (`go test -bench FullScreen`). If frames get slow, the plugin draws less detail to keep up.
 - A low panel zooms in on the bell, a tall one shows the whole jelly. It looks best in full screen.
-- When playback is paused the jelly stops swimming and drifts.
+- When playback is paused the jelly stops swimming and drifts. cliamp redraws less often in a pause, so the drift gets choppy after a while. When playback is stopped the picture stands still.
 
 ## Development
 
