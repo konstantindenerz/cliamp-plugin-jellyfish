@@ -169,23 +169,41 @@ func TestPauseAndStop(t *testing.T) {
 	}
 	play(4)
 
-	// In a pause nobody strokes, but the jelly drifts and its tentacles
-	// sway. cliamp holds the frame number and renders every 200 ms, later
-	// every 1.5 s.
+	// In a pause nobody strokes. The jelly slows down to a stop within a
+	// second, getting slower from frame to frame, then the picture stands
+	// still. cliamp holds the frame number and renders every 50 ms while
+	// the bands fall, then every 1.5 s, or every 200 ms while something
+	// else is going on.
 	h.status = "paused"
 	before := h.swimmer()
+	var moves []float64
+	y := before.y
+	for range 20 {
+		h.tick([10]float64{}, 12, 60, tick)
+		now := h.swimmer().y
+		moves = append(moves, math.Abs(now-y))
+		y = now
+	}
+	if moves[0] == 0 || moves[len(moves)-1] != 0 || moves[12] >= moves[2] {
+		t.Errorf("moves in the first second of a pause: %.4f", moves)
+	}
 	for _, every := range []float64{0.2, 1.5} {
-		last := h.tick([10]float64{}, 12, 60, every)
-		for range 10 {
-			out := h.tick([10]float64{}, 12, 60, every)
-			if out == last {
-				t.Fatalf("the picture stands still in a pause with frames every %.1f s", every)
+		still := h.tick([10]float64{}, 12, 60, every)
+		for range 5 {
+			if h.tick([10]float64{}, 12, 60, every) != still {
+				t.Fatalf("the picture moves in a pause with frames every %.1f s", every)
 			}
-			last = out
 		}
 	}
 	if now := h.swimmer(); now.strokeAt != before.strokeAt {
 		t.Error("a stroke in the pause")
+	}
+
+	// Playing again, it moves again.
+	h.status = "playing"
+	paused := h.tick(music(128, h.clock, 1), 12, 60, tick)
+	if h.tick(music(128, h.clock, 1), 12, 60, tick) == paused {
+		t.Error("the picture stands still after the pause")
 	}
 
 	// A stop holds the picture.

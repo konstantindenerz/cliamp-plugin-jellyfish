@@ -484,6 +484,10 @@ local function reset()
 		time = 0, -- s of everything, also pauses
 		loud = 0, -- overall level, smoothed, 0..1
 		playing = false,
+		-- In a pause the water holds its breath. hush is how fast time
+		-- still runs, from 1 down to 0; slow is the time it has to run.
+		hush = 1,
+		slow = 0,
 		mute = 0, -- s left in which hits are ignored
 		has_prev = false,
 
@@ -1335,6 +1339,7 @@ do
 
 	-- One tick of playback.
 	local function step(bands)
+		s.hush, s.slow = 1, 0
 		bands = delay(bands)
 		s.loud = s.loud + (track_levels(bands) - s.loud) * K_LOUD
 		s.clock, s.time = s.clock + TICK, s.time + TICK
@@ -1392,17 +1397,27 @@ do
 		end
 	end
 
-	-- The jelly stops swimming and drifts. Its light fades with the bands.
+	-- In a pause everything slows down to a stop within HUSH seconds, and
+	-- then the picture stands still. cliamp redraws a paused plugin only
+	-- every 1.5 s, so anything that kept moving would jump.
+	local HUSH = 1
+
+	-- One tick of a pause. Returns whether anything moved.
 	function rest()
 		s.playing = false
+		if s.hush <= 0 then
+			return false
+		end
+		s.hush = max(0, s.hush - TICK / HUSH)
+		s.slow = s.slow + TICK * s.hush * s.hush
+		if s.slow < TICK then
+			return true
+		end
+		s.slow = s.slow - TICK
 		s.time = s.time + TICK
 		s.thump, s.snap = s.thump - s.thump * K_THUMP, s.snap - s.snap * K_SNAP
-		local level = s.level
-		for i = 1, BANDS do
-			level[i] = level[i] - level[i] * K_LEVEL_DOWN
-		end
-		s.loud = s.loud - s.loud * K_LOUD
 		swim(false)
+		return true
 	end
 end
 
@@ -2017,7 +2032,7 @@ local FRAME = 0.05 -- assumed time between two frames when the clock is no help
 local MAX_GAP = 0.25 -- a longer wait than this is a break, not a slow frame
 local MAX_STEPS = 4
 -- In a pause cliamp renders every 200 ms, later every 1.5 s. The jelly
--- drifts on, at most this far per frame.
+-- slows down to a stop in that time, at most this far per frame.
 local PAUSE_GAP, PAUSE_STEPS = 0.25, 10
 local DRAW_GAP = 0.04 -- s between two draws
 
@@ -2073,14 +2088,16 @@ function p:render(bands, frame, rows, cols)
 		if backlog > TICK then
 			backlog = 0
 		end
+		local moved = false
 		if state == "paused" then
 			for _ = 1, steps do
-				rest()
+				moved = rest() or moved
 			end
 		elseif steps > 0 then
 			play(bands, steps)
+			moved = true
 		end
-		dirty = dirty or steps > 0
+		dirty = dirty or moved
 	end
 
 	if theme_changed then

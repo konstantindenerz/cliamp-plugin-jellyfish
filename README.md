@@ -107,7 +107,7 @@ A color can also be a palette index (0-255) instead of `#rrggbb`. Such a color f
 - Until the tempo is found it strokes on kicks, and to music without drums it strokes slowly on its own. In silence it stops and sinks.
 - cliamp gives a plugin 50 ms per frame. A full-screen frame takes about 14 ms at 140x40 and 21 ms at 300x90 on an Apple M4 Max (`go test -bench FullScreen`). If frames get slow, the plugin draws less detail to keep up.
 - A low panel zooms in on the bell, a tall one shows the whole jelly. It looks best in full screen.
-- When playback is paused the jelly stops swimming and drifts. cliamp redraws less often in a pause, so the drift gets choppy after a while. When playback is stopped the picture stands still.
+- When playback is paused the water holds its breath: within a second everything slows down to a stop, and the picture stands still until you play on. cliamp redraws a paused plugin only every 1.5 s, so anything that kept moving would jump. When playback is stopped the picture stands still right away.
 
 ## Development
 
@@ -143,6 +143,8 @@ go test -run TestShots -shots=/tmp/shots          # a few frames as PNGs
 go test -run TestGallery -themes=../assets/themes # the theme screenshots
 go test -run TestRecord -record=/tmp/frames.json  # every frame of a few tracks
 ```
+
+`-bands` and `-cuts` add parts of your own music to the recording, from the band files the probe writes with `-bands`: `-bands=/tmp/bands -cuts=song@60-84` records seconds 60 to 84 of `song.txt`.
 
 ## License
 

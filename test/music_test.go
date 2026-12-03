@@ -21,7 +21,12 @@ type recording struct {
 
 func readBands(t testing.TB, name string) recording {
 	t.Helper()
-	file, err := os.Open(filepath.Join("testdata", "bands", name+".txt"))
+	return readBandFile(t, filepath.Join("testdata", "bands", name+".txt"))
+}
+
+func readBandFile(t testing.TB, path string) recording {
+	t.Helper()
+	file, err := os.Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}

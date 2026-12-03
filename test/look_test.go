@@ -11,6 +11,8 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -20,6 +22,8 @@ var (
 	shots  = flag.String("shots", "", "write PNGs of a few frames to this directory")
 	themes = flag.String("themes", "", "write a PNG of each theme to this directory")
 	record = flag.String("record", "", "write recordings of a few tracks to this JSON file")
+	bands  = flag.String("bands", "", "with -record: a directory of band files written by the probe")
+	cuts   = flag.String("cuts", "", "with -bands: the parts of them to record, as name@from-to,...")
 )
 
 // With -shots=dir this writes PNGs of a few frames, to check the picture
@@ -117,16 +121,37 @@ func TestRecord(t *testing.T) {
 	}
 	const rows, cols, secs = 34, 110, 24.0
 	var all []recorded
-	for _, tr := range []struct {
+	type tune struct {
 		name, about string
 		steps       []step
-	}{
-		{"lofi", "lo-fi, 75 BPM, soft drums", track(t, "lofi", secs)},
-		{"house", "house, 128 BPM", track(t, "house", secs)},
-		{"dnb", "drum and bass, 174 BPM", track(t, "dnb", secs)},
-		{"drop", "quiet, then a drop at 8 s", run(part{8, "playing", 0.25}, part{16, "playing", 1})},
-		{"breaks", "pause, stop and silence", scenes()["breaks"]},
-	} {
+		warm        int // steps that are played but not recorded
+	}
+	tunes := []tune{
+		{"lofi", "lo-fi, 75 BPM, soft drums", track(t, "lofi", secs), 0},
+		{"house", "house, 128 BPM", track(t, "house", secs), 0},
+		{"dnb", "drum and bass, 174 BPM", track(t, "dnb", secs), 0},
+		{"drop", "quiet, then a drop at 8 s", run(part{8, "playing", 0.25}, part{16, "playing", 1}), 0},
+		{"breaks", "pause, stop and silence", scenes()["breaks"], 0},
+	}
+	for _, c := range strings.Split(*cuts, ",") {
+		if *bands == "" || c == "" {
+			break
+		}
+		name, span, _ := strings.Cut(c, "@")
+		a, b, _ := strings.Cut(span, "-")
+		from, _ := strconv.ParseFloat(a, 64)
+		to, _ := strconv.ParseFloat(b, 64)
+		r := readBandFile(t, filepath.Join(*bands, name+".txt"))
+		// Ten seconds before the part warm the plugin up. They are played
+		// but not recorded.
+		var steps []step
+		for i := max(0, int((from-10)/tick)); i < int(to/tick) && i < len(r.bands); i++ {
+			steps = append(steps, step{status: "playing", bands: r.bands[i]})
+		}
+		warm := int(from/tick) - max(0, int((from-10)/tick))
+		tunes = append(tunes, tune{name, fmt.Sprintf("%s, %g to %g s", name, from, to), steps, warm})
+	}
+	for _, tr := range tunes {
 		h := load(t, nil)
 		rec := recorded{Name: tr.name, About: tr.about, Cols: cols, Rows: rows}
 		fg, bg := map[color.RGBA]int{}, map[color.RGBA]int{}
@@ -145,9 +170,13 @@ func TestRecord(t *testing.T) {
 		var raw, prev []byte
 		last := h.swimmer()
 		lastHits := h.numbers("__hits", 3)
-		for _, s := range tr.steps {
+		for i, s := range tr.steps {
 			h.status = s.status
 			out := h.tick(s.bands, rows, cols, tick)
+			if i < tr.warm {
+				last, lastHits = h.swimmer(), h.numbers("__hits", 3)
+				continue
+			}
 			var frame []byte
 			for _, line := range parse(out, rows, cols, black) {
 				for _, c := range line {
