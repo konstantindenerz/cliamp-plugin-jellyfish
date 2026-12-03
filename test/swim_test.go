@@ -105,6 +105,28 @@ func TestSwimsInCurves(t *testing.T) {
 	}
 }
 
+// Faster music, further up: it strokes more often and harder.
+func TestFasterSongsSwimFaster(t *testing.T) {
+	last := 0.0
+	for _, bpm := range []float64{85, 128, 165} {
+		h := load(t, nil)
+		var from float64
+		for i := range 800 {
+			h.tick(music(bpm, float64(i)*tick, 1), 12, 60, tick)
+			if i == 200 {
+				from = h.swimmer().y
+			}
+		}
+		// Up is -y.
+		speed := (from - h.swimmer().y) / 30
+		t.Logf("%.0f BPM: %.2f bell radii/s", bpm, speed)
+		if speed <= last*1.15 {
+			t.Errorf("%.0f BPM swims at %.2f bell radii/s, not faster than %.2f", bpm, speed, last)
+		}
+		last = speed
+	}
+}
+
 // In silence it stops swimming and sinks a little.
 func TestRestsInSilence(t *testing.T) {
 	h := load(t, nil)

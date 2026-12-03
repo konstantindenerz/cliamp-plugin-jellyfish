@@ -1,7 +1,6 @@
 -- Jellyfish: a jellyfish that swims to the music, drawn with Braille dots.
--- It strokes on the beat, but never faster than a real one would, so on fast
--- music it strokes every second or fourth beat and the beats in between go
--- into its light. Kick, snare and hi-hat each light a different part of it.
+-- It strokes on every beat and swims faster to faster music. Kick, snare and
+-- hi-hat each light a different part of it.
 
 local p = plugin.register({
 	name = "Jellyfish",
@@ -457,6 +456,8 @@ local function new_jelly(seed, size, depth, tentacles, nodes, ramp)
 		st = 0,
 		spin = hash(seed, 1) * TAU,
 		stroke_at = -huge,
+		contract = 0.3, -- s the last stroke took to contract, and to relax
+		relax = 0.8,
 		peak = 0, -- squeeze at the end of the contraction
 		from = 0, -- and at its start
 		c = 0, -- squeeze now, about 0..1
@@ -498,7 +499,7 @@ local function reset()
 		confidence = 0, -- 0..1
 		rival = 0,
 		rival_count = 0,
-		beats = 0, -- beats since the last stroke
+		beats = 0, -- beats so far, for the weak strokes
 
 		-- Slow averages of the top three bands and of all of them. Music
 		-- with hardly any highs, like lo-fi, counts as calm.
@@ -558,6 +559,10 @@ local function reset()
 		cam_vx = 0,
 		cam_vy = 0,
 		pace = 0, -- how fast the big jelly rises, averaged over a few strokes
+		-- How lively the water is: 1 up to TEMPO_FROM BPM, more above.
+		-- flow is the time of the water, which runs faster with it.
+		tempo = 1,
+		flow = 0,
 
 		-- What the panel shows, in bell radii: half its width, and how far
 		-- it reaches above and below the middle of the bell.
@@ -595,7 +600,7 @@ reset()
 local stroke, swim, bell_point, orient, ring_state
 
 do
-	local CONTRACT, RELAX = 0.3, 0.8 -- s of a stroke
+	local CONTRACT, RELAX = 0.3, 0.8 -- s of a stroke, at most
 	local OVERSHOOT = 0.12 -- how far the bell flares out while it relaxes
 	local THRUST = 6 -- bell radii/s² while it contracts
 	local DRAG = 2.2 -- per second
@@ -605,9 +610,13 @@ do
 	-- most it aims for with a stroke.
 	local LEAN, TIP = 0.8, 0.7
 	local AIM_LEAN, AIM_TIP = 0.7, 0.6
-	local K_TURN = 1 - exp(-0.9 * TICK)
-	local K_CAM_Y, K_CAM_X = 1 - exp(-2.4 * TICK), 1 - exp(-0.35 * TICK)
+	local TURN, CAM_X = 0.9, 0.35 -- per second, at tempo 1
+	local K_CAM_Y = 1 - exp(-2.4 * TICK)
 	local K_PACE = 1 - exp(-0.6 * TICK)
+	-- Faster music makes it swim harder, turn quicker and the water flow
+	-- faster. Up to TEMPO_FROM BPM, like lo-fi, it swims as it likes to.
+	local TEMPO_FROM, TEMPO_MAX = 70, 2.5
+	local K_TEMPO = 1 - exp(-0.5 * TICK)
 	local NEAR, FAR = 2, -3 -- how close it comes and how far it goes
 
 	-- The water: drag per tick, a slow sinking and a current that sways
@@ -623,11 +632,11 @@ do
 
 	-- Squeeze of the bell at age s into a stroke.
 	local function squeeze(j, age)
-		if age < CONTRACT then
-			local u = age / CONTRACT
+		if age < j.contract then
+			local u = age / j.contract
 			return j.from + (j.peak - j.from) * u * u * (3 - 2 * u)
 		end
-		local u = (age - CONTRACT) / RELAX
+		local u = (age - j.contract) / j.relax
 		if u >= 1 then
 			return 0
 		end
@@ -656,6 +665,10 @@ do
 		j.from = j.c
 		j.peak = max(j.c, strength)
 		j.stroke_at = s.time
+		-- On a fast beat it squeezes quicker and glides less, so the next
+		-- stroke doesn't catch it half open.
+		local beat = s.beat > 0 and s.beat or 1.2
+		j.contract, j.relax = min(CONTRACT, 0.38 * beat), min(RELAX, 0.9 * beat)
 		-- A real jelly steers by squeezing one side harder. Here every two
 		-- to four strokes pick the next direction, and the jelly swims a
 		-- curve towards it.
@@ -691,7 +704,7 @@ do
 		end
 		x[1], y[1], z[1] = ax, ay, az
 		local tt = TICK * TICK * j.size
-		local wave = s.time * 0.9 + r.phase
+		local wave = s.flow * 0.9 + r.phase
 		for i = 2, n do
 			local px, py, pz = x[i], y[i], z[i]
 			local bend = wave + i * 0.35
@@ -720,14 +733,15 @@ do
 	local function move_jelly(j, lean, active)
 		local age = s.time - j.stroke_at
 		j.c = squeeze(j, age)
-		local thrust = active and age < CONTRACT and THRUST * j.peak or 0
+		local thrust = active and age < j.contract and THRUST * j.peak * s.tempo or 0
 
 		-- Turning back is part of the aim: away from the camera when it came
 		-- close, and the other way round.
 		local heading = max(-LEAN, min(LEAN, j.aim_heading + lean))
 		local tip = max(-TIP, min(TIP, j.aim_tip + 0.3 * j.z))
-		j.heading = j.heading + (heading - j.heading) * K_TURN
-		j.tip = j.tip + (tip - j.tip) * K_TURN
+		local turn = 1 - exp(-TURN * s.tempo * TICK)
+		j.heading = j.heading + (heading - j.heading) * turn
+		j.tip = j.tip + (tip - j.tip) * turn
 		j.ch, j.sh, j.ct, j.st = cos(j.heading), sin(j.heading), cos(j.tip), sin(j.tip)
 
 		-- It pushes along its axis, which points up out of the apex.
@@ -739,7 +753,7 @@ do
 		local move = j.size * TICK
 		j.x, j.y = j.x + j.vx * move, j.y + j.vy * move
 		j.z = max(FAR, min(NEAR, j.z + j.vz * move))
-		j.spin = j.spin + SPIN * TICK
+		j.spin = j.spin + SPIN * s.tempo * TICK
 
 		for _, r in ipairs(j.tentacles) do
 			local bx, by, bz = orient(j, bell_point(j, 1, r.angle))
@@ -791,6 +805,12 @@ do
 	-- active is false during a pause: nobody strokes, everybody drifts.
 	function swim(active)
 		local hero = s.hero
+		local tempo = 1
+		if s.beat > 0 and s.confidence >= 0.5 then
+			tempo = max(1, min(TEMPO_MAX, 60 / s.beat / TEMPO_FROM))
+		end
+		s.tempo = s.tempo + (tempo - s.tempo) * K_TEMPO
+		s.flow = s.flow + s.tempo * TICK
 		-- The camera follows it sideways only loosely, so its curves show.
 		-- When it gets too far off the middle it turns back.
 		move_jelly(hero, -0.2 * (hero.x - s.cam_x), active)
@@ -809,7 +829,7 @@ do
 		-- a stroke shows as a lunge but the jelly stays in its place.
 		local x, y = s.cam_x, s.cam_y
 		s.pace = s.pace + (hero.vy * hero.size - s.pace) * K_PACE
-		s.cam_x = x + (hero.x - x) * K_CAM_X
+		s.cam_x = x + (hero.x - x) * (1 - exp(-CAM_X * s.tempo * TICK))
 		s.cam_y = y + (hero.y - y) * K_CAM_Y + s.pace * TICK
 		s.cam_vx, s.cam_vy = (s.cam_x - x) / TICK, (s.cam_y - y) / TICK
 	end
@@ -851,12 +871,11 @@ do
 	local CONF_STEP = 0.25
 	local PHASES = 16
 
-	-- A real jelly strokes about once a second. The stroke takes as many
-	-- beats as it needs to last at least STROKE (or STROKE_CALM) seconds,
-	-- so 128 BPM strokes every second beat and drum and bass every fourth.
-	local STROKE, STROKE_CALM = 0.8, 0.6
+	-- It strokes on every beat, so it swims faster to faster music. Above
+	-- ACCENT BPM every other stroke is a weak one, or it would flail.
+	local ACCENT, WEAK = 120, 0.55
 	local KICK_GAP = 0.9 -- s between strokes on kicks, while there is no tempo
-	local LEAST_GAP = 0.5 -- s between strokes on the beat, when the beat was just re-read
+	local LEAST_GAP = 0.33 -- s between strokes on the beat, when the beat was just re-read
 	local IDLE_GAP = 1.7 -- s between strokes when there is music but no beat
 	local IDLE_STRENGTH = 0.55
 	local BURST, BURST_GAP = 2, 0.42 -- extra strokes of a drop
@@ -1105,17 +1124,6 @@ do
 		s.beat_at = s.clock - ago * TICK
 	end
 
-	-- Beats per stroke: the least power of two that makes a stroke last
-	-- STROKE seconds.
-	local function stroke_beats()
-		local least = s.calm and STROKE_CALM or STROKE
-		local n = 1
-		while s.beat * n < least and n < 8 do
-			n = n * 2
-		end
-		return n
-	end
-
 	local function thump(strength)
 		s.thump = max(s.thump, strength)
 	end
@@ -1123,14 +1131,14 @@ do
 	-- The big jelly strokes, and the small ones answer a moment later.
 	local function push_off(strength)
 		stroke(s.hero, strength)
-		local period = s.beat > 0 and s.beat * stroke_beats() or 1.2
+		local period = s.beat > 0 and s.beat or 1.2
 		for _, j in ipairs(s.company) do
 			j.due = s.time + period * (0.35 + 0.3 * hash(j.seed, 10))
 		end
 	end
 
 	-- Thumps on the beats of the tempo, so the jelly also glows where no
-	-- kick was found, and strokes on every few of them.
+	-- kick was found, and strokes on them.
 	local function predict_beat()
 		if s.beat <= 0 or s.confidence < 0.5 then
 			return
@@ -1143,11 +1151,9 @@ do
 			s.predicted_at = s.clock
 			thump(BEAT_THUMP * s.confidence)
 			s.beats = s.beats + 1
-			if s.beats >= stroke_beats() then
-				s.beats = 0
-				if s.quiet < SILENCE_STOP and s.time - s.hero.stroke_at >= LEAST_GAP then
-					push_off(0.7 + 0.3 * s.loud)
-				end
+			if s.quiet < SILENCE_STOP and s.time - s.hero.stroke_at >= LEAST_GAP then
+				local weak = 60 / s.beat > ACCENT and s.beats % 2 == 0
+				push_off((0.7 + 0.3 * s.loud) * (weak and WEAK or 1))
 			end
 		end
 		s.beat_phase = phase
@@ -1825,7 +1831,7 @@ do
 			local d = snow_d[i]
 			local k = unit * d
 			local x = (snow_u[i] * tw - s.cam_x * k) % tw - pad
-			local y = (snow_v[i] * th - s.cam_y * k + s.time * 0.06 * k) % th - pad
+			local y = (snow_v[i] * th - s.cam_y * k + s.flow * 0.06 * k) % th - pad
 			local level = 1 + floor(d * 2.5)
 			local twinkle = flash > 0 and hash(i, s.hat_count % 17 + 40) < 0.1
 			if twinkle then

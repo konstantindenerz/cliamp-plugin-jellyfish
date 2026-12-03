@@ -105,34 +105,19 @@ func fold(period float64, calm bool) float64 {
 	return period
 }
 
-// stroke mirrors stroke_beats in the plugin: a stroke takes as many beats as
-// it needs to last 0.8 s, or 0.6 s for calm music.
-func stroke(beat float64, calm bool) float64 {
-	least := 0.8
-	if calm {
-		least = 0.6
-	}
-	n := 1.0
-	for beat*n < least {
-		n *= 2
-	}
-	return beat * n
-}
-
-// A jelly strokes about once a second, so on fast music it strokes on every
-// second or fourth beat, and never in a hurry.
-func TestStrokesLikeAJelly(t *testing.T) {
+// A jelly strokes on every beat, so faster music makes it swim faster.
+func TestStrokesWithTheTempo(t *testing.T) {
+	last := 0.0
 	for _, tc := range []struct {
-		name  string
-		calm  bool
-		beats int // beats per stroke
+		name string
+		calm bool
 	}{
-		{"lofi", true, 1},
-		{"rock", false, 2},
-		{"house", false, 2},
-		{"techno", false, 2},
-		{"trap", false, 2},
-		{"dnb", false, 4},
+		{"lofi", true},
+		{"rock", false},
+		{"house", false},
+		{"techno", false},
+		{"trap", false},
+		{"dnb", false}, // read at half its tempo, so it comes last
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := readBands(t, tc.name)
@@ -142,24 +127,24 @@ func TestStrokesLikeAJelly(t *testing.T) {
 				gaps = append(gaps, at[i]-at[i-1])
 			}
 			slices.Sort(gaps)
-			beat := fold(60/r.bpm, tc.calm)
-			want := stroke(beat, tc.calm)
-			if n := want / (60 / r.bpm); math.Abs(n-float64(tc.beats)) > 0.01 {
-				t.Fatalf("a stroke takes %.2f beats of the track, the test expects %d", n, tc.beats)
-			}
+			want := fold(60/r.bpm, tc.calm)
 			median := gaps[len(gaps)/2]
 			t.Logf("%d strokes, median %.2f s, shortest %.2f s; want %.2f s", len(at), median, gaps[0], want)
 			if math.Abs(median-want) > 0.06*want {
 				t.Errorf("median gap between strokes %.2f s, want %.2f s", median, want)
 			}
-			if gaps[0] < 0.5 {
+			if gaps[0] < 0.33 {
 				t.Errorf("two strokes %.2f s apart", gaps[0])
 			}
+			if tc.name != "dnb" && len(at) < int(last) {
+				t.Errorf("%d strokes, fewer than the slower track before", len(at))
+			}
+			last = float64(len(at))
 		})
 	}
 }
 
-// The strokes land on the beat: next to a kick of the track.
+// The strokes land on the beat: next to a kick or a snare of the track.
 func TestStrokesOnTheBeat(t *testing.T) {
 	for _, name := range []string{"house", "techno", "rock"} {
 		t.Run(name, func(t *testing.T) {
@@ -167,7 +152,7 @@ func TestStrokesOnTheBeat(t *testing.T) {
 			at := strokes(t, name, 29, 10)
 			near := 0
 			for _, s := range at {
-				for _, k := range r.kicks {
+				for _, k := range slices.Concat(r.kicks, r.snares) {
 					if math.Abs(s-k) < 0.1 {
 						near++
 						break
@@ -190,8 +175,8 @@ func TestSwimsWithoutDrums(t *testing.T) {
 }
 
 // testdata/bands holds what the spectrum analysis of cliamp makes of synthetic
-// drum tracks (recorded by the probe of cliamp-plugin-hack-the-gibson). The
-// plugin has to find the drums and the tempo in them.
+// drum tracks (recorded by test/probe). The plugin has to find the drums and
+// the tempo in them.
 //
 // 10 bands at 20 Hz can't separate everything: the body of a snare looks like
 // a kick, so a lone snare also counts as kicks, and a track without a snare
