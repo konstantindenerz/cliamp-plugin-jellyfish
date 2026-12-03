@@ -512,6 +512,13 @@ local function reset()
 		energy_slow = 0,
 		drop_at = -huge,
 		drop = 0, -- envelope, 0..1
+		-- A mid average against a very long one: how loud this part of the
+		-- track is, -1 to 1. low is how long it has been clearly quieter.
+		energy_mid = 0,
+		energy_long = 0,
+		swell = 0,
+		low = 0,
+		loud_part = false, -- the mid average is up, until it falls back
 		burst = 0, -- strokes left of the drop
 		heard = 0, -- s of sound since the last silence
 		quiet = SILENCE_STOP, -- s of silence
@@ -888,8 +895,13 @@ do
 	local SILENCE = 0.02
 	local MUTE = 0.3 -- s without hits after a break, while the bands rise again
 	local DROP_RISE = 0.15
-	local DROP_FADE = 0.8
-	local DROP_LIFE = 3
+	local DROP_FADE = 2.0
+	local DROP_LIFE = 5
+	-- A lift: the music comes back to LIFT_BACK of its long average after
+	-- LIFT_BREAK s below LIFT_LOW of it, or a part of it is LIFT_LOUD times
+	-- as loud. A chorus after a verse, a drop after a break.
+	local LIFT_BREAK, LIFT_LOW, LIFT_BACK, LIFT_LOUD = 1.5, 0.6, 0.8, 1.25
+	local K_MID, K_LONG = 1 - exp(-0.5 * TICK), 1 - exp(-0.05 * TICK)
 
 	-- A predicted beat fires LEAD seconds early, because the bands lag the
 	-- sound.
@@ -1250,14 +1262,34 @@ do
 			if s.heard == 0 then
 				-- A track that starts out of silence is no drop.
 				s.energy_fast, s.energy_slow = energy, energy
+				s.energy_mid, s.energy_long, s.low, s.loud_part = energy, energy, 0, false
 			end
 			s.heard = s.heard + TICK
 		end
 		s.energy_fast = s.energy_fast + (energy - s.energy_fast) * K_FAST
 		-- During warm-up the long average follows as fast as the short one.
 		s.energy_slow = s.energy_slow + (energy - s.energy_slow) * (s.heard < DROP_WARMUP and K_FAST or K_SLOW)
-		local jump = s.energy_fast > DROP_RATIO * s.energy_slow and s.energy_fast > DROP_FLOOR
-		if jump and s.heard >= DROP_WARMUP and s.clock - s.drop_at > DROP_GAP then
+		local warm = s.heard < DROP_WARMUP
+		s.energy_mid = s.energy_mid + (energy - s.energy_mid) * (warm and K_FAST or K_MID)
+		s.energy_long = s.energy_long + (energy - s.energy_long) * (warm and K_FAST or K_LONG)
+		local long = max(s.energy_long, SILENCE)
+		s.swell = max(-1, min(1, (s.energy_mid / long - 1) * 2.5))
+		-- Only the start of a loud part counts.
+		local lift = not s.loud_part and s.energy_mid > LIFT_LOUD * long
+		if lift then
+			s.loud_part = true
+		elseif s.energy_mid < long then
+			s.loud_part = false
+		end
+		if s.energy_fast < LIFT_LOW * long then
+			s.low = s.low + TICK
+		elseif s.energy_fast > LIFT_BACK * long then
+			lift = lift or s.low >= LIFT_BREAK
+			s.low = 0
+		end
+		local jump = s.energy_fast > DROP_RATIO * s.energy_slow or lift
+		jump = jump and s.energy_fast > DROP_FLOOR
+		if jump and not warm and s.clock - s.drop_at > DROP_GAP then
 			s.drop_at = s.clock
 			s.burst = BURST
 			push_off(1)
@@ -1400,7 +1432,9 @@ do
 
 	-- What the pulse of the beat does: brighter lines and more glow.
 	local EDGE_PUMP = 1.5
-	local GLOW_PUMP = 0.8
+	local GLOW_PUMP = 1.6
+	local KICK_FLASH = 0.15 -- s the whole bell is brighter after a kick
+	local SNARE_FLASH = 0.25 -- and the arms and the core after a snare
 	local GLOW_RING = 0.12 -- glow one ring of the bell adds
 	local CORE_GLOW = 0.5
 
@@ -1603,7 +1637,7 @@ do
 				local along = (i - 1) / (n - 1)
 				local level = 4 + floor(1.2 * front / j.size + 1.5 * loud + 0.5 - 2.5 * along) - dim
 				local color = ink(ramp, along, level)
-				if lit_at and abs(along - lit_at) < 0.08 then
+				if lit_at and abs(along - lit_at) < 0.14 then
 					color, level = ink(HOT, 0, LIT), LIT - dim
 				end
 				seg(x0, y0, x1, y1, color, level)
@@ -1640,11 +1674,11 @@ do
 
 	-- Four horseshoes inside the bell, around its axis, the way a moon jelly
 	-- has them. Their glow is the pink in the middle.
-	local function draw_core(j, bloom)
+	local function draw_core(j, bloom, lift)
 		local c = j.c
 		local y = -HEIGHT * 0.35 * (1 + STRETCH * c)
 		local reach = 0.4 * (1 - SQUEEZE * c)
-		local level = bloom and LIT or 5 + floor(2 * s.level[1] + 0.5)
+		local level = bloom and LIT or 5 + lift + floor(2 * s.level[1] + 0.5)
 		for q = 0, 3 do
 			local at = j.spin + (q + 0.5) * pi / 2
 			local mx, mz = reach * cos(at), reach * sin(at)
@@ -1703,7 +1737,13 @@ do
 		-- from the apex down to the rim.
 		local wave = hero and (s.clock - s.kick_at) / KICK_RUN
 		wave = wave and wave >= 0 and wave <= 1.1 and wave
-		local pump = hero and floor(EDGE_PUMP * thump + 0.5) or 0
+		-- Right after it the whole bell is brighter, and a loud part of the
+		-- track is brighter than a quiet one.
+		local pump = 0
+		if hero then
+			pump = floor(EDGE_PUMP * thump + 0.5) + floor(s.swell + 0.5)
+			pump = pump + (s.clock - s.kick_at < KICK_FLASH and 2 or 0)
+		end
 
 		-- Glow first: each ring of the bell adds some, so it is densest in
 		-- the middle and fades out to the rim.
@@ -1725,13 +1765,15 @@ do
 				draw_rope(j, r, hero and TENTACLE or SMALL, dim, lit)
 			end
 		end
+		-- A snare also lights the arms and the core for a moment.
+		local lift = hero and s.clock - s.snare_at < SNARE_FLASH and 1 or 0
 		for _, r in ipairs(j.arms) do
 			if not r.fresh then
-				draw_arm(j, r, k, hero and ARM or SMALL, dim)
+				draw_arm(j, r, k, hero and ARM or SMALL, dim - lift)
 			end
 		end
 		if hero then
-			draw_core(j, bloom)
+			draw_core(j, bloom, lift)
 		end
 
 		-- Every third ring of the grid, and the rim. Their back half is
@@ -1740,7 +1782,6 @@ do
 			local rim = row == latitudes
 			if rim or row % 3 == 0 or not hero then
 				local f = row / latitudes
-				local lit = wave and abs(f - wave) < 0.7 / latitudes
 				local base = 3 + pump + (rim and 1 or 0) - dim
 				for m = 1, around do
 					local a = row * around + m
@@ -1748,9 +1789,6 @@ do
 					local front = (gz[a] + gz[b]) / 2
 					if front > 0 then
 						local level = base + floor(1.5 * front + 0.5)
-						if lit then
-							level = LIT
-						end
 						seg(gx[a], gy[a], gx[b], gy[b], ink(ramp, f, level), level)
 					elseif rim or front > -0.6 then
 						local level = (rim and 2 or 1) - dim
@@ -1759,6 +1797,27 @@ do
 				end
 			end
 		end
+		-- The ring of light of the kick, with a fainter one trailing it. It
+		-- is a ring of its own, not one of the grid, so it runs smoothly.
+		for trail = 0, wave and 1 or -1 do
+			local f = wave - 0.07 * trail
+			if f > 0.05 and f <= 1 then
+				local x0, y0, z0
+				for m = 0, around do
+					local x, y, front = put(orient(j, bell_point(j, f, m / around * TAU)))
+					if m > 0 then
+						if front + z0 > 0 then
+							local color = trail == 0 and ink(HOT, 0, LIT) or ink(ramp, f, LIT)
+							seg(x0, y0, x, y, color, LIT - trail)
+						else
+							seg(x0, y0, x, y, ink(ramp, f, 3 - trail), 3 - trail)
+						end
+					end
+					x0, y0, z0 = x, y, front
+				end
+			end
+		end
+
 		-- Radial canals from the apex to the rim, on the front.
 		local every = max(1, floor(around / MERIDIANS[lod]))
 		for m = 1, around, every do
@@ -1786,7 +1845,7 @@ do
 				local f = glitter_f[g]
 				local x, y, front = put(orient(j, bell_point(j, f, glitter_a[g])))
 				if front > 0 then
-					if hash(g, 37 + s.hat_count % 5) < flash * 0.5 then
+					if hash(g, 37 + s.hat_count % 5) < flash * 0.9 then
 						dot(x, y, ink(HOT, 0, LIT), LIT)
 					else
 						dot(x, y, ink(ramp, f, 3 + pump), 3 + pump)
@@ -1833,7 +1892,7 @@ do
 			local x = (snow_u[i] * tw - s.cam_x * k) % tw - pad
 			local y = (snow_v[i] * th - s.cam_y * k + s.flow * 0.06 * k) % th - pad
 			local level = 1 + floor(d * 2.5)
-			local twinkle = flash > 0 and hash(i, s.hat_count % 17 + 40) < 0.1
+			local twinkle = flash > 0 and hash(i, s.hat_count % 17 + 40) < 0.25
 			if twinkle then
 				level = level + 2
 			end
@@ -1860,7 +1919,8 @@ do
 	local function encode()
 		local bloom = s.drop > 0.3
 		local ramp = bloom and GLOW_BLOOM or GLOW
-		local gain = 1 + GLOW_PUMP * thump
+		-- A drop and a loud part of the track make it glow more.
+		local gain = (1 + GLOW_PUMP * thump) * (1 + 0.5 * s.drop) * (1 + 0.4 * s.swell)
 		local n, c, d, joined = 0, 0, 0, 0
 		for row = 1, rows do
 			local color, lit, sum_a, sum_b = 0, 0, 0, 0

@@ -263,6 +263,77 @@ func TestDropBlooms(t *testing.T) {
 	}
 }
 
+// Music that comes back after a quieter part blooms too, also when it isn't
+// a jump: a chorus after a verse, the beat after a break. The bloom lasts.
+func TestLiftBlooms(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		parts []part
+		at    float64 // s when the music comes back
+	}{
+		{"chorus", []part{{30, "playing", 0.6}, {8, "playing", 1}}, 30},
+		{"break", []part{{10, "playing", 1}, {3, "playing", 0.35}, {8, "playing", 1}}, 13},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := load(t, nil)
+			first, long := -1.0, 0.0
+			for i, s := range run(tc.parts...) {
+				h.tick(s.bands, 12, 60, tick)
+				sec := float64(i) * tick
+				if drop := h.numbers("__drop", 1)[0]; drop > 0.3 {
+					if first < 0 {
+						first = sec
+					}
+					long = sec - first
+				}
+			}
+			if first < tc.at || first > tc.at+2 {
+				t.Errorf("bloom at %.2f s, the music came back at %.0f s", first, tc.at)
+			}
+			if long < 2 {
+				t.Errorf("bloom lasted %.2f s", long)
+			}
+		})
+	}
+}
+
+// A kick makes the bell clearly brighter.
+func TestKicksShow(t *testing.T) {
+	h := load(t, nil)
+	light := func(out string) float64 {
+		sum := 0.0
+		for _, row := range parse(out, 40, 140, black) {
+			for _, c := range row {
+				if c.dots != 0 {
+					sum += float64(c.fg.R) + float64(c.fg.G) + float64(c.fg.B)
+				}
+			}
+		}
+		return sum
+	}
+	var before, after []float64
+	last, prev := h.swimmer().lastKick, ""
+	for i := range 400 {
+		out := h.tick(music(100, float64(i)*tick, 1), 40, 140, tick)
+		if kick := h.swimmer().lastKick; kick != last && i > 100 {
+			before = append(before, light(prev))
+			out = h.tick(music(100, float64(i+1)*tick, 1), 40, 140, tick)
+			after = append(after, light(out))
+			i++
+			last = kick
+		}
+		prev = out
+	}
+	var b, a float64
+	for k := range before {
+		b, a = b+before[k], a+after[k]
+	}
+	t.Logf("%d kicks: %.0f before, %.0f after", len(before), b/float64(len(before)), a/float64(len(after)))
+	if len(before) < 20 || a < 1.12*b {
+		t.Errorf("a kick brightens the picture from %.0f to %.0f", b, a)
+	}
+}
+
 // delay_ms holds the bands back, so a kick shows that much later.
 func TestDelay(t *testing.T) {
 	firstKick := func(config map[string]string) float64 {

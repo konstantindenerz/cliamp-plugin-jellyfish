@@ -4,10 +4,11 @@ A music visualizer plugin for [cliamp](https://github.com/bjarneo/cliamp): a glo
 
 The jelly strokes on the beat and glides in between, and the camera rises with it through the marine snow. It swims in curves: every few strokes it picks a new direction and turns towards it while it glides, to the sides and also towards you and away, so it grows and shrinks and you see its bell from above or from below. It strokes on every beat, so faster music makes it swim faster: it strokes harder, turns quicker, and the water and the snow flow faster. Lo-fi gives you a calm jelly with long glides, house one that is in a hurry. Above 120 BPM every other stroke is a weak one, so it keeps a rhythm instead of flailing. On top of that:
 
-- a kick runs a ring of light down the bell
-- a snare sends light down the tentacles, one half of them at a time
-- a hi-hat makes the glitter on the bell flash
-- a drop makes it bloom: the bell turns to the drop color, it pushes off a few times in a row and the snow streaks past
+- a kick lights up the bell and runs a ring of light down it
+- a snare sends light down the tentacles, one half of them at a time, and lights the arms and the core
+- a hi-hat makes the glitter on the bell and the snow flash
+- a drop makes it bloom for a few seconds: the bell and its glow turn to the drop color, it pushes off a few times in a row and the snow streaks past. The music coming back after a break, or a part that is clearly louder than the rest, counts as a drop too
+- a loud part of the track is brighter than a quiet one
 - every tentacle follows one band of the spectrum and sways more while that band is loud
 - each stroke leaves a ring of water behind that sinks away
 - two small jellies further back answer each stroke a moment later
