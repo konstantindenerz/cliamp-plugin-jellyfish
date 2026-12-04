@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -112,8 +113,10 @@ func fold(period float64, calm bool) float64 {
 
 // A jelly strokes on every beat, so faster music makes it swim faster.
 func TestStrokesWithTheTempo(t *testing.T) {
-	last := 0.0
-	for _, tc := range []struct {
+	t.Parallel()
+	var mu sync.Mutex
+	count := map[string]int{}
+	tracks := []struct {
 		name string
 		calm bool
 	}{
@@ -122,37 +125,48 @@ func TestStrokesWithTheTempo(t *testing.T) {
 		{"house", false},
 		{"techno", false},
 		{"trap", false},
-		{"dnb", false}, // read at half its tempo, so it comes last
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			r := readBands(t, tc.name)
-			at := strokes(t, tc.name, 60, 10)
-			var gaps []float64
-			for i := 1; i < len(at); i++ {
-				gaps = append(gaps, at[i]-at[i-1])
-			}
-			slices.Sort(gaps)
-			want := fold(60/r.bpm, tc.calm)
-			median := gaps[len(gaps)/2]
-			t.Logf("%d strokes, median %.2f s, shortest %.2f s; want %.2f s", len(at), median, gaps[0], want)
-			if math.Abs(median-want) > 0.06*want {
-				t.Errorf("median gap between strokes %.2f s, want %.2f s", median, want)
-			}
-			if gaps[0] < 0.33 {
-				t.Errorf("two strokes %.2f s apart", gaps[0])
-			}
-			if tc.name != "dnb" && len(at) < int(last) {
-				t.Errorf("%d strokes, fewer than the slower track before", len(at))
-			}
-			last = float64(len(at))
-		})
+		{"dnb", false}, // read at half its tempo
+	}
+	t.Run("tracks", func(t *testing.T) {
+		for _, tc := range tracks {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				r := readBands(t, tc.name)
+				at := strokes(t, tc.name, 60, 10)
+				var gaps []float64
+				for i := 1; i < len(at); i++ {
+					gaps = append(gaps, at[i]-at[i-1])
+				}
+				slices.Sort(gaps)
+				want := fold(60/r.bpm, tc.calm)
+				median := gaps[len(gaps)/2]
+				t.Logf("%d strokes, median %.2f s, shortest %.2f s; want %.2f s", len(at), median, gaps[0], want)
+				if math.Abs(median-want) > 0.06*want {
+					t.Errorf("median gap between strokes %.2f s, want %.2f s", median, want)
+				}
+				if gaps[0] < 0.3 {
+					t.Errorf("two strokes %.2f s apart", gaps[0])
+				}
+				mu.Lock()
+				count[tc.name] = len(at)
+				mu.Unlock()
+			})
+		}
+	})
+	// Each track is faster than the one before, except dnb.
+	for i := 1; i < len(tracks)-1; i++ {
+		if a, b := count[tracks[i-1].name], count[tracks[i].name]; b < a {
+			t.Errorf("%s: %d strokes, fewer than %d of %s", tracks[i].name, b, a, tracks[i-1].name)
+		}
 	}
 }
 
 // The strokes land on the beat: next to a kick or a snare of the track.
 func TestStrokesOnTheBeat(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"house", "techno", "rock"} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			r := readBands(t, name)
 			at := strokes(t, name, 29, 10)
 			near := 0
@@ -173,6 +187,7 @@ func TestStrokesOnTheBeat(t *testing.T) {
 
 // Without drums it still swims, slowly.
 func TestSwimsWithoutDrums(t *testing.T) {
+	t.Parallel()
 	at := strokes(t, "nodrums", 30, 5)
 	if len(at) < 12 || len(at) > 30 {
 		t.Errorf("%d strokes in 25 s of music without drums", len(at))
@@ -188,6 +203,7 @@ func TestSwimsWithoutDrums(t *testing.T) {
 // gets the odd snare from whatever else moves in the mids. Those cases have
 // a share of 0, which checks nothing.
 func TestHearsTheDrums(t *testing.T) {
+	t.Parallel()
 	const warm = 4.0 // seconds the plugin needs to learn the levels of a track
 	for _, tc := range []struct {
 		name                string
@@ -206,6 +222,7 @@ func TestHearsTheDrums(t *testing.T) {
 		{"lofi", 0.75, 0.5, 0, true}, // soft drums
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			r := readBands(t, tc.name)
 			h := load(t, nil)
 			var found [3][]float64
@@ -276,8 +293,10 @@ func TestHearsTheDrums(t *testing.T) {
 // where a kick wasn't detected. The pulse option scales how much of it is
 // drawn.
 func TestPulseOfTheBeat(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"house", "rock", "lofi"} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			r := readBands(t, name)
 			h := load(t, nil)
 			var pulse []float64

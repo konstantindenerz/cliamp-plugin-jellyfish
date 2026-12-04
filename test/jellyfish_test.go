@@ -32,6 +32,7 @@ function __thump() return s.thump end
 function __drop() return s.drop end
 function __aim() return s.hero.aim_heading, s.hero.twirl end
 function __tip(t) s.hero.tip, s.hero.aim_tip = t, t end
+function __contract() return s.hero.contract, s.confidence end
 function __offset() return s.hero.x - s.cam_x, s.hero.y - s.cam_y end
 function __lod() return lod end
 function __path() return s.hero.x, s.hero.y, s.hero.z, s.hero.heading, s.hero.tip, s.cam_x end
@@ -509,6 +510,7 @@ func rgb(t testing.TB, hex string) color.RGBA {
 }
 
 func TestRegisters(t *testing.T) {
+	t.Parallel()
 	h := load(t, nil)
 	for key, want := range map[string]string{"name": "Jellyfish", "type": "visualizer"} {
 		if got := h.meta.RawGetString(key).String(); got != want {
@@ -533,6 +535,7 @@ func TestRegisters(t *testing.T) {
 // gopher-lua allows 200 locals per function, and the top level of the file
 // counts as one. Keep some headroom so a small edit doesn't stop it loading.
 func TestLeavesRoomForLocals(t *testing.T) {
+	t.Parallel()
 	src, err := os.ReadFile(source)
 	if err != nil {
 		t.Fatal(err)
@@ -549,8 +552,10 @@ func TestLeavesRoomForLocals(t *testing.T) {
 }
 
 func TestFitsPanel(t *testing.T) {
+	t.Parallel()
 	for _, size := range []struct{ cols, rows int }{{1, 1}, {2, 1}, {3, 2}, {13, 3}, {40, 1}, {76, 7}, {140, 40}, {300, 90}} {
 		t.Run(fmt.Sprintf("%dx%d", size.cols, size.rows), func(t *testing.T) {
+			t.Parallel()
 			h := load(t, nil)
 			for i := range 60 {
 				checkFrame(t, h.tick(music(128, float64(i)*tick, 1), size.rows, size.cols, tick), size.rows, size.cols)

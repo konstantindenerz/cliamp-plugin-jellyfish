@@ -29,6 +29,7 @@ var (
 // With -shots=dir this writes PNGs of a few frames, to check the picture
 // without cliamp.
 func TestShots(t *testing.T) {
+	t.Parallel()
 	if *shots == "" {
 		t.Skip("no -shots directory")
 	}
@@ -69,6 +70,7 @@ func TestShots(t *testing.T) {
 
 // With -themes=dir this writes the theme screenshots of the README.
 func TestGallery(t *testing.T) {
+	t.Parallel()
 	if *themes == "" {
 		t.Skip("no -themes directory")
 	}
@@ -116,6 +118,7 @@ type recorded struct {
 // With -record=file this plays a few tracks into the plugin and writes every
 // frame.
 func TestRecord(t *testing.T) {
+	t.Parallel()
 	if *record == "" {
 		t.Skip("no -record file")
 	}

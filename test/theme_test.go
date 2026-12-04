@@ -48,8 +48,10 @@ func frame(t *testing.T, config map[string]string) string {
 // A theme looks exactly like its colors set one by one, and is found under
 // every spelling of its name.
 func TestThemes(t *testing.T) {
+	t.Parallel()
 	for _, th := range themeList {
 		t.Run(th.name, func(t *testing.T) {
+			t.Parallel()
 			want := frame(t, map[string]string{
 				"top": "#" + th.top, "rim": "#" + th.rim, "core": "#" + th.core, "tentacle": "#" + th.tentacle,
 				"small": "#" + th.small, "hot": "#" + th.hot, "drop": "#" + th.drop, "back": "#" + th.back,
@@ -104,6 +106,7 @@ func TestThemes(t *testing.T) {
 }
 
 func TestConfig(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		config map[string]string
@@ -126,6 +129,7 @@ func TestConfig(t *testing.T) {
 		{"few tentacles", map[string]string{"tentacles": "6", "company": "0"}, "\x1b[22;38;2;", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			out := frame(t, tc.config)
 			if !strings.Contains(out, tc.has) {
 				t.Errorf("frame has no %q", tc.has)
@@ -151,6 +155,7 @@ func TestConfig(t *testing.T) {
 // The theme key cycles through the themes, and the pick survives a restart.
 // Between the key and the config, whichever changed last wins.
 func TestThemeKey(t *testing.T) {
+	t.Parallel()
 	// after returns the frame after three seconds of music and some presses.
 	after := func(h *host, presses int) string {
 		t.Helper()
@@ -248,6 +253,7 @@ func TestThemeKey(t *testing.T) {
 
 // `cliamp plugins call Jellyfish theme [name]` sets a theme or lists them.
 func TestThemeCommand(t *testing.T) {
+	t.Parallel()
 	h, want := load(t, nil), load(t, map[string]string{"theme": "tokyo-night"})
 	warmUp(h)
 	warmUp(want)

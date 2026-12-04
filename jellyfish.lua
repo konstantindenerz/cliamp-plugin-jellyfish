@@ -690,8 +690,9 @@ do
 		j.push = max(j.c, push or strength)
 		j.stroke_at = s.time
 		-- On a fast beat it squeezes quicker and glides less, so the next
-		-- stroke doesn't catch it half open.
-		local beat = s.beat > 0 and s.beat or 1.2
+		-- stroke doesn't catch it half open. Without a beat it can trust,
+		-- it takes its time.
+		local beat = s.beat > 0 and s.confidence >= 0.5 and s.beat or 1.2
 		j.contract, j.relax = min(CONTRACT, 0.38 * beat), min(RELAX, 0.9 * beat)
 		-- A real jelly steers by squeezing one side harder. Here a stroke
 		-- picks the next direction every two to four seconds, and the jelly
@@ -910,7 +911,7 @@ do
 	-- flails. It still pushes as hard, so faster is always faster.
 	local ACCENT, WEAK = 120, 0.55
 	local KICK_GAP = 0.9 -- s between strokes on kicks, while there is no tempo
-	local LEAST_GAP = 0.33 -- s between strokes on the beat, when the beat was just re-read
+	local LEAST_GAP = 0.3 -- s between strokes on the beat, when the beat was just re-read
 	local IDLE_GAP = 1.7 -- s between strokes when there is music but no beat
 	local IDLE_STRENGTH = 0.55
 	local BURST, BURST_GAP = 2, 0.42 -- extra strokes of a drop
@@ -1180,21 +1181,29 @@ do
 	-- Thumps on the beats of the tempo, so the jelly also glows where no
 	-- kick was found, and strokes on them.
 	local function predict_beat()
-		if s.beat <= 0 or s.confidence < 0.5 then
+		if s.beat <= 0 then
 			return
 		end
 		local beats = (s.clock + LEAD - s.beat_at) / s.beat
 		local phase = beats - floor(beats)
 		-- The phase wraps on a beat. It can also wrap when the tempo was
-		-- just re-read, so require most of a beat since the last one.
-		if phase < s.beat_phase and s.clock - s.predicted_at > 0.6 * s.beat then
+		-- just re-read, so require most of a beat since the last one. The
+		-- phase is followed also while the beat is unsure, so the first
+		-- beat after that lands where it should.
+		if s.confidence >= 0.5 and phase < s.beat_phase and s.clock - s.predicted_at > 0.6 * s.beat then
 			s.predicted_at = s.clock
 			thump(BEAT_THUMP * s.confidence)
 			s.beats = s.beats + 1
 			if s.quiet < SILENCE_STOP and s.time - s.hero.stroke_at >= LEAST_GAP then
-				local weak = 60 / s.beat > ACCENT and s.beats % 2 == 0
-				local strength = 0.7 + 0.3 * s.loud
-				push_off(strength * (weak and WEAK or 1), strength)
+				if s.burst > 0 then
+					-- The strokes of a drop: full ones, on the beat.
+					s.burst = s.burst - 1
+					push_off(1)
+				else
+					local weak = 60 / s.beat > ACCENT and s.beats % 2 == 0
+					local strength = 0.7 + 0.3 * s.loud
+					push_off(strength * (weak and WEAK or 1), strength)
+				end
 			end
 		end
 		s.beat_phase = phase
@@ -1204,7 +1213,7 @@ do
 	-- to music without drums, and the burst of a drop.
 	local function free_strokes()
 		local since = s.time - s.hero.stroke_at
-		if s.burst > 0 and since >= BURST_GAP then
+		if s.burst > 0 and s.confidence < 0.5 and since >= BURST_GAP then
 			s.burst = s.burst - 1
 			push_off(1)
 		elseif s.confidence < 0.5 and s.quiet < SILENCE_STOP and since >= IDLE_GAP then
@@ -1320,9 +1329,15 @@ do
 		jump = jump and s.energy_fast > DROP_FLOOR
 		if jump and not warm and s.clock - s.drop_at > DROP_GAP then
 			s.drop_at = s.clock
-			s.burst = BURST
 			s.hero.twirl_at = s.time
-			push_off(1)
+			-- With a beat to go by, the next beats are full strokes. Without
+			-- one it pushes off right away and a few times after that.
+			if s.confidence >= 0.5 then
+				s.burst = BURST + 1
+			else
+				s.burst = BURST
+				push_off(1)
+			end
 		end
 		local age = s.clock - s.drop_at
 		if age < 0 or age > DROP_LIFE then
@@ -2099,7 +2114,7 @@ end
 
 local FRAME = 0.05 -- assumed time between two frames when the clock is no help
 local MAX_GAP = 0.25 -- a longer wait than this is a break, not a slow frame
-local MAX_STEPS = 4
+local MAX_STEPS = 8 -- a slow frame is made up for, up to 200 ms
 -- In a pause cliamp renders every 200 ms, later every 1.5 s. The jelly
 -- slows down to a stop in that time, at most this far per frame.
 local PAUSE_GAP, PAUSE_STEPS = 0.25, 10

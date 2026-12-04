@@ -26,6 +26,7 @@ var golden = "testdata/frames_" + runtime.GOARCH + ".txt"
 // Golden test: one hash per scene and panel size. Run with -update after a
 // change that is meant to alter the picture.
 func TestFrames(t *testing.T) {
+	t.Parallel()
 	want := map[string]string{}
 	if _, err := os.Stat(golden); err != nil && !*update {
 		t.Skipf("no golden frames for %s", runtime.GOARCH)
@@ -72,6 +73,7 @@ func TestFrames(t *testing.T) {
 
 // With music the jelly swims up, and the camera keeps it in view.
 func TestSwimsUp(t *testing.T) {
+	t.Parallel()
 	h := load(t, nil)
 	for i := range 400 {
 		h.tick(music(128, float64(i)*tick, 1), 30, 100, tick)
@@ -88,6 +90,7 @@ func TestSwimsUp(t *testing.T) {
 // It swims in curves: to both sides and towards the camera and away, and
 // still stays in view.
 func TestSwimsInCurves(t *testing.T) {
+	t.Parallel()
 	h := load(t, nil)
 	var lean, tip, near, far, off float64
 	for i := range 1200 {
@@ -109,29 +112,38 @@ func TestSwimsInCurves(t *testing.T) {
 
 // Faster music, further up: it strokes more often and harder.
 func TestFasterSongsSwimFaster(t *testing.T) {
-	last := 0.0
-	for _, bpm := range []float64{85, 110, 125, 140, 165} {
-		h := load(t, nil)
-		var from float64
-		for i := range 800 {
-			h.tick(music(bpm, float64(i)*tick, 1), 12, 60, tick)
-			if i == 200 {
-				from = h.swimmer().y
-			}
+	t.Parallel()
+	tempos := []float64{85, 110, 125, 140, 165}
+	speed := make([]float64, len(tempos))
+	t.Run("tempos", func(t *testing.T) {
+		for k, bpm := range tempos {
+			t.Run(fmt.Sprint(bpm), func(t *testing.T) {
+				t.Parallel()
+				h := load(t, nil)
+				var from float64
+				for i := range 800 {
+					h.tick(music(bpm, float64(i)*tick, 1), 12, 60, tick)
+					if i == 200 {
+						from = h.swimmer().y
+					}
+				}
+				// Up is -y.
+				speed[k] = (from - h.swimmer().y) / 30
+			})
 		}
-		// Up is -y.
-		speed := (from - h.swimmer().y) / 30
-		t.Logf("%.0f BPM: %.2f bell radii/s", bpm, speed)
-		if speed <= last*1.05 {
-			t.Errorf("%.0f BPM swims at %.2f bell radii/s, not faster than %.2f", bpm, speed, last)
+	})
+	for k, bpm := range tempos {
+		t.Logf("%.0f BPM: %.2f bell radii/s", bpm, speed[k])
+		if k > 0 && speed[k] <= speed[k-1]*1.05 {
+			t.Errorf("%.0f BPM swims at %.2f bell radii/s, not faster than %.2f", bpm, speed[k], speed[k-1])
 		}
-		last = speed
 	}
 }
 
 // To fast music it strokes on every beat, but it picks a new direction no
 // more often than every two seconds, or it would wag from side to side.
 func TestSteersCalmly(t *testing.T) {
+	t.Parallel()
 	h := load(t, nil)
 	var at []float64
 	last := h.numbers("__aim", 2)[0]
@@ -152,8 +164,33 @@ func TestSteersCalmly(t *testing.T) {
 	}
 }
 
+// Before it trusts the beat it strokes on the kicks, and it takes its time
+// for each of them instead of the short squeeze of a fast beat.
+func TestStrokesWithoutABeat(t *testing.T) {
+	t.Parallel()
+	h := load(t, nil)
+	last, checked := h.swimmer().strokeAt, 0
+	for i := range 200 {
+		h.tick(music(160, float64(i)*tick, 1), 12, 60, tick)
+		now := h.swimmer()
+		if now.strokeAt != last {
+			last = now.strokeAt
+			if v := h.numbers("__contract", 2); v[1] < 0.5 {
+				checked++
+				if v[0] < 0.29 {
+					t.Errorf("a stroke at %.2f s contracts in %.2f s, without a beat", h.clock, v[0])
+				}
+			}
+		}
+	}
+	if checked == 0 {
+		t.Error("no stroke before the beat was found")
+	}
+}
+
 // In silence it stops swimming and sinks a little.
 func TestRestsInSilence(t *testing.T) {
+	t.Parallel()
 	h := load(t, nil)
 	for i := range 200 {
 		h.tick(music(128, float64(i)*tick, 1), 12, 60, tick)
@@ -171,6 +208,7 @@ func TestRestsInSilence(t *testing.T) {
 }
 
 func TestRestart(t *testing.T) {
+	t.Parallel()
 	used, fresh := load(t, nil), load(t, nil)
 	for i := range 300 {
 		used.tick(music(150, float64(i)*tick, 1), 12, 60, tick)
@@ -186,6 +224,7 @@ func TestRestart(t *testing.T) {
 }
 
 func TestPauseAndStop(t *testing.T) {
+	t.Parallel()
 	h := load(t, nil)
 	play := func(secs float64) {
 		for i := 0; float64(i)*tick < secs; i++ {
@@ -245,6 +284,7 @@ func TestPauseAndStop(t *testing.T) {
 
 // Slow draws lower the level of detail, fast ones bring it back.
 func TestLevelOfDetail(t *testing.T) {
+	t.Parallel()
 	h := load(t, nil)
 	h.cost = 0.035
 	for i := range 40 {
@@ -264,6 +304,7 @@ func TestLevelOfDetail(t *testing.T) {
 
 // Bands that are not numbers cliamp should ever send don't break the picture.
 func TestOddBands(t *testing.T) {
+	t.Parallel()
 	h := load(t, nil)
 	odd := [][10]float64{{math.NaN(), 1, 0.5}, {math.Inf(1), math.Inf(-1)}, {-3, 7, 0.2}}
 	for i := range 200 {
@@ -280,6 +321,7 @@ func TestOddBands(t *testing.T) {
 
 // A drop makes the jelly bloom and push off a few times in a row.
 func TestDropBlooms(t *testing.T) {
+	t.Parallel()
 	h := load(t, nil)
 	var at []float64
 	bloom := 0.0
@@ -309,6 +351,7 @@ func TestDropBlooms(t *testing.T) {
 // Music that comes back after a quieter part blooms too, also when it isn't
 // a jump: a chorus after a verse, the beat after a break. The bloom lasts.
 func TestLiftBlooms(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		parts []part
@@ -318,6 +361,7 @@ func TestLiftBlooms(t *testing.T) {
 		{"break", []part{{10, "playing", 1}, {3, "playing", 0.35}, {8, "playing", 1}}, 13},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			h := load(t, nil)
 			first, long := -1.0, 0.0
 			for i, s := range run(tc.parts...) {
@@ -343,6 +387,7 @@ func TestLiftBlooms(t *testing.T) {
 // On a drop the bell spins once around its axis, within two seconds, and
 // then turns no further than before.
 func TestDropSpins(t *testing.T) {
+	t.Parallel()
 	h := load(t, nil)
 	most, end := 0.0, -1.0
 	for i, s := range run(part{6, "playing", 0.25}, part{6, "playing", 1}) {
@@ -362,9 +407,40 @@ func TestDropSpins(t *testing.T) {
 	}
 }
 
+// After a drop it strokes on the beat, three full strokes in a row, not in
+// between the beats.
+func TestDropStrokesOnTheBeat(t *testing.T) {
+	t.Parallel()
+	h := load(t, nil)
+	beat := 60.0 / 128
+	var at []float64
+	last := h.swimmer().strokeAt
+	for i, s := range run(part{6, "playing", 0.25}, part{4, "playing", 1}) {
+		h.tick(s.bands, 12, 60, tick)
+		sec := float64(i) * tick
+		if now := h.swimmer().strokeAt; now != last {
+			last = now
+			if sec > 5.9 && sec < 8 {
+				at = append(at, sec)
+			}
+		}
+	}
+	t.Logf("strokes after the drop at %.2f", at)
+	if len(at) < 3 {
+		t.Fatalf("strokes after the drop at %.2f", at)
+	}
+	for _, sec := range at {
+		off := math.Mod(sec, beat)
+		if off > 0.1 && off < beat-0.1 {
+			t.Errorf("a stroke at %.2f s is %.2f s off the beat", sec, min(off, beat-off))
+		}
+	}
+}
+
 // In a bloom the lines of the bell stand out from the glow behind them at
 // least as much as outside of one: it must not turn into a patch of green.
 func TestBloomKeepsTheLines(t *testing.T) {
+	t.Parallel()
 	h := load(t, nil)
 	var gap [2]float64
 	var n [2]int
@@ -396,6 +472,7 @@ func TestBloomKeepsTheLines(t *testing.T) {
 // Seen from the side the rings of the bell are thin and add little glow.
 // The glass must not go dark then.
 func TestSideViewKeepsItsGlow(t *testing.T) {
+	t.Parallel()
 	glow := func(tip float64) float64 {
 		h := load(t, nil)
 		sum := 0.0
@@ -422,6 +499,7 @@ func TestSideViewKeepsItsGlow(t *testing.T) {
 
 // A kick makes the bell clearly brighter.
 func TestKicksShow(t *testing.T) {
+	t.Parallel()
 	h := load(t, nil)
 	light := func(out string) float64 {
 		sum := 0.0
@@ -459,6 +537,7 @@ func TestKicksShow(t *testing.T) {
 
 // delay_ms holds the bands back, so a kick shows that much later.
 func TestDelay(t *testing.T) {
+	t.Parallel()
 	firstKick := func(config map[string]string) float64 {
 		h := load(t, config)
 		for i := range 200 {
@@ -478,6 +557,7 @@ func TestDelay(t *testing.T) {
 // Older cliamp ticks every 16 ms with --visualizer-60fps. The plugin should
 // still draw at most once per 40 ms and find the same kicks.
 func TestFastTicks(t *testing.T) {
+	t.Parallel()
 	run := func(dt float64) (kicks, draws int) {
 		h := load(t, nil)
 		last, lastKick := "", 0.0
@@ -507,6 +587,7 @@ func TestFastTicks(t *testing.T) {
 // Five minutes of music: no NaN anywhere, the tentacles stay on their jelly
 // and the tempo stays locked.
 func TestLongRun(t *testing.T) {
+	t.Parallel()
 	h := load(t, nil)
 	for i := range 6000 {
 		checkFrame(t, h.tick(music(128, float64(i)*tick, 1), 3, 20, tick), 3, 20)

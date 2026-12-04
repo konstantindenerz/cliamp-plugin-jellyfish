@@ -17,7 +17,7 @@ The tentacles and the four oral arms are chains of nodes that hang in the water,
 
 ## Requirements
 
-- A cliamp that hands plugins the audio as it plays ([bjarneo/cliamp#738](https://github.com/bjarneo/cliamp/pull/738)). With an older one the reactions come early; `delay_ms = 175` lines them up.
+- A cliamp that hands plugins the audio as it plays ([bjarneo/cliamp#738](https://github.com/bjarneo/cliamp/pull/738)). With an older one the plugin gets the audio in steps and ahead of the sound: the reactions come early, and on fast music it can read the beat wrong, so the jelly strokes off the beat. `delay_ms = 175` lines up the reactions, the beat needs the newer cliamp.
 - A terminal font with the Braille block (U+2800 to U+28FF).
 - A terminal with 24-bit color for the shades and the glow. The `terminal` theme gets by with the palette colors.
 
