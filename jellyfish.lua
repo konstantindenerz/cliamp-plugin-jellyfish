@@ -58,7 +58,7 @@ local THEMES, THEME_ORDER, find_theme, apply_theme
 do
 	-- Shades from faint to full, as the share of the way from the background
 	-- to the color.
-	local SHADES = { 0.16, 0.28, 0.42, 0.6, 0.8, 1 }
+	local SHADES = { 0.3, 0.42, 0.56, 0.72, 0.86, 1 }
 	local GLOW_MAX, CORE_MAX = 0.4, 0.45
 
 	-- Ends of each ramp, by theme key.
@@ -1768,12 +1768,12 @@ do
 		-- from the apex down to the rim.
 		local wave = hero and (s.clock - s.kick_at) / KICK_RUN
 		wave = wave and wave >= 0 and wave <= 1.1 and wave
-		-- Right after it the whole bell is brighter, and a loud part of the
-		-- track is brighter than a quiet one.
+		-- Right after it the whole bell is brighter, and so is a loud part
+		-- of the track. A quiet part keeps the light it has.
 		local pump = 0
 		if hero then
-			pump = floor(EDGE_PUMP * thump + 0.5) + floor(s.swell + 0.5)
-			pump = pump + (s.clock - s.kick_at < KICK_FLASH and 2 or 0)
+			pump = floor(EDGE_PUMP * thump + 0.5) + max(0, floor(s.swell + 0.5))
+			pump = pump + (s.clock - s.kick_at < KICK_FLASH and 3 or 0)
 		end
 
 		-- Glow first: each ring of the bell adds some, so it is densest in
@@ -1951,7 +1951,7 @@ do
 		local bloom = s.drop > 0.3
 		local ramp = bloom and GLOW_BLOOM or GLOW
 		-- A drop and a loud part of the track make it glow more.
-		local gain = (1 + GLOW_PUMP * thump) * (1 + 0.5 * s.drop) * (1 + 0.4 * s.swell)
+		local gain = (1 + GLOW_PUMP * thump) * (1 + 0.5 * s.drop) * (1 + 0.4 * max(0, s.swell))
 		local n, c, d, joined = 0, 0, 0, 0
 		for row = 1, rows do
 			local color, lit, sum_a, sum_b = 0, 0, 0, 0
