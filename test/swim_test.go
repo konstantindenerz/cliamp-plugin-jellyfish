@@ -127,6 +127,29 @@ func TestFasterSongsSwimFaster(t *testing.T) {
 	}
 }
 
+// To fast music it strokes on every beat, but it picks a new direction no
+// more often than every two seconds, or it would wag from side to side.
+func TestSteersCalmly(t *testing.T) {
+	h := load(t, nil)
+	var at []float64
+	last := h.numbers("__aim", 2)[0]
+	for i := range 800 {
+		h.tick(music(165, float64(i)*tick, 1), 12, 60, tick)
+		if aim := h.numbers("__aim", 2)[0]; aim != last {
+			at = append(at, h.clock)
+			last = aim
+		}
+	}
+	for i := 1; i < len(at); i++ {
+		if at[i]-at[i-1] < 2 {
+			t.Errorf("new directions at %.2f and %.2f s", at[i-1], at[i])
+		}
+	}
+	if len(at) < 8 {
+		t.Errorf("only %d new directions in 40 s", len(at))
+	}
+}
+
 // In silence it stops swimming and sinks a little.
 func TestRestsInSilence(t *testing.T) {
 	h := load(t, nil)

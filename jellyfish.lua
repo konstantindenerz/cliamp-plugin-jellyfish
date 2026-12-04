@@ -449,7 +449,7 @@ local function new_jelly(seed, size, depth, tentacles, nodes, ramp)
 		aim_heading = 0,
 		aim_tip = 0,
 		strokes = 0,
-		turn_at = 1, -- stroke that picks the next aim
+		turn_at = 0, -- time from which a stroke picks the next aim
 		ch = 1, -- cos and sin of heading and tip
 		sh = 0,
 		ct = 1,
@@ -621,11 +621,12 @@ do
 	-- most it aims for with a stroke.
 	local LEAN, TIP = 0.8, 0.7
 	local AIM_LEAN, AIM_TIP = 0.7, 0.6
-	local TURN, CAM_X = 0.9, 0.35 -- per second, at tempo 1
+	local K_TURN = 1 - exp(-0.9 * TICK)
+	local K_CAM_X = 1 - exp(-0.35 * TICK)
 	local K_CAM_Y = 1 - exp(-2.4 * TICK)
 	local K_PACE = 1 - exp(-0.6 * TICK)
-	-- Faster music makes it swim harder, turn quicker and the water flow
-	-- faster. Up to TEMPO_FROM BPM, like lo-fi, it swims as it likes to.
+	-- Faster music makes it swim harder and the water flow faster. Up to
+	-- TEMPO_FROM BPM, like lo-fi, it swims as it likes to.
 	local TEMPO_FROM, TEMPO_MAX = 70, 2.5
 	local K_TEMPO = 1 - exp(-0.5 * TICK)
 	local NEAR, FAR = 2, -3 -- how close it comes and how far it goes
@@ -680,13 +681,14 @@ do
 		-- stroke doesn't catch it half open.
 		local beat = s.beat > 0 and s.beat or 1.2
 		j.contract, j.relax = min(CONTRACT, 0.38 * beat), min(RELAX, 0.9 * beat)
-		-- A real jelly steers by squeezing one side harder. Here every two
-		-- to four strokes pick the next direction, and the jelly swims a
-		-- curve towards it.
+		-- A real jelly steers by squeezing one side harder. Here a stroke
+		-- picks the next direction every two to four seconds, and the jelly
+		-- swims a curve towards it. By time, not by strokes, so it doesn't
+		-- wag to fast music.
 		j.strokes = j.strokes + 1
-		if j.strokes >= j.turn_at then
+		if s.time >= j.turn_at then
 			local n = j.strokes + j.seed * 7
-			j.turn_at = j.strokes + 2 + floor(hash(n, 50) * 3)
+			j.turn_at = s.time + 2.2 + 2 * hash(n, 50)
 			j.aim_heading = (2 * hash(n, 51) - 1) * AIM_LEAN
 			j.aim_tip = (2 * hash(n, 52) - 1) * AIM_TIP
 		end
@@ -750,9 +752,8 @@ do
 		-- close, and the other way round.
 		local heading = max(-LEAN, min(LEAN, j.aim_heading + lean))
 		local tip = max(-TIP, min(TIP, j.aim_tip + 0.3 * j.z))
-		local turn = 1 - exp(-TURN * s.tempo * TICK)
-		j.heading = j.heading + (heading - j.heading) * turn
-		j.tip = j.tip + (tip - j.tip) * turn
+		j.heading = j.heading + (heading - j.heading) * K_TURN
+		j.tip = j.tip + (tip - j.tip) * K_TURN
 		j.ch, j.sh, j.ct, j.st = cos(j.heading), sin(j.heading), cos(j.tip), sin(j.tip)
 
 		-- It pushes along its axis, which points up out of the apex.
@@ -764,7 +765,7 @@ do
 		local move = j.size * TICK
 		j.x, j.y = j.x + j.vx * move, j.y + j.vy * move
 		j.z = max(FAR, min(NEAR, j.z + j.vz * move))
-		j.spin = j.spin + SPIN * s.tempo * TICK
+		j.spin = j.spin + SPIN * TICK
 
 		for _, r in ipairs(j.tentacles) do
 			local bx, by, bz = orient(j, bell_point(j, 1, r.angle))
@@ -840,7 +841,7 @@ do
 		-- a stroke shows as a lunge but the jelly stays in its place.
 		local x, y = s.cam_x, s.cam_y
 		s.pace = s.pace + (hero.vy * hero.size - s.pace) * K_PACE
-		s.cam_x = x + (hero.x - x) * (1 - exp(-CAM_X * s.tempo * TICK))
+		s.cam_x = x + (hero.x - x) * K_CAM_X
 		s.cam_y = y + (hero.y - y) * K_CAM_Y + s.pace * TICK
 		s.cam_vx, s.cam_vy = (s.cam_x - x) / TICK, (s.cam_y - y) / TICK
 	end

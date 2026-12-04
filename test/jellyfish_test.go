@@ -30,6 +30,7 @@ function __peek() return s.kick_at, s.beat, s.confidence, s.hero.stroke_at, s.he
 function __hits() return s.kick_at, s.snare_at, s.hat_count end
 function __thump() return s.thump end
 function __drop() return s.drop end
+function __aim() return s.hero.aim_heading, s.hero.spin end
 function __offset() return s.hero.x - s.cam_x, s.hero.y - s.cam_y end
 function __lod() return lod end
 function __path() return s.hero.x, s.hero.y, s.hero.z, s.hero.heading, s.hero.tip, s.cam_x end
