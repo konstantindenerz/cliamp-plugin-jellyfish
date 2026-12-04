@@ -455,6 +455,9 @@ local function new_jelly(seed, size, depth, tentacles, nodes, ramp)
 		ct = 1,
 		st = 0,
 		spin = hash(seed, 1) * TAU,
+		twirl_at = -huge, -- time of the last drop it spun on
+		twirl = 0, -- how far the bell has turned in that spin, and how far
+		swirl = 0, -- the roots of the tentacles go along
 		stroke_at = -huge,
 		contract = 0.3, -- s the last stroke took to contract, and to relax
 		relax = 0.8,
@@ -617,6 +620,8 @@ do
 	local DRAG = 2.2 -- per second
 	local SINK = 0.18 -- bell radii/s² down when it doesn't swim
 	local SPIN = 0.1 -- rad/s around its axis
+	local TWIRL_TIME = 1.4 -- s a whole turn takes on a drop
+	local SWIRL = 0.6 -- rad the roots of the tentacles turn along, at most
 	-- Most it leans sideways and tips towards or away from the camera, and
 	-- most it aims for with a stroke.
 	local LEAN, TIP = 0.8, 0.7
@@ -661,7 +666,7 @@ do
 		local c = j.c
 		local t = f * (ARC + CURL * c)
 		local r = (1 - SQUEEZE * c) * sin(t)
-		a = a + j.spin
+		a = a + j.spin + j.twirl
 		r = r * (1 + WOBBLE * f * sin(3 * a + 1.3 * s.time + j.seed) + LAPPET * f ^ 8 * cos(LAPPETS * a))
 		return r * cos(a), -HEIGHT * (1 + STRETCH * c) * cos(t), r * sin(a)
 	end
@@ -766,9 +771,18 @@ do
 		j.x, j.y = j.x + j.vx * move, j.y + j.vy * move
 		j.z = max(FAR, min(NEAR, j.z + j.vz * move))
 		j.spin = j.spin + SPIN * TICK
+		-- On a drop the bell spins once around its axis, easing in and out.
+		-- The tentacles only twist a little and then hang as before, or
+		-- they would fly out like a skirt.
+		local u = (s.time - j.twirl_at) / TWIRL_TIME
+		if u >= 0 and u <= 1 then
+			j.twirl, j.swirl = TAU * u * u * (3 - 2 * u), SWIRL * sin(pi * u)
+		else
+			j.twirl, j.swirl = 0, 0
+		end
 
 		for _, r in ipairs(j.tentacles) do
-			local bx, by, bz = orient(j, bell_point(j, 1, r.angle))
+			local bx, by, bz = orient(j, bell_point(j, 1, r.angle - j.twirl + j.swirl))
 			move_rope(j, r, j.x + bx, j.y + by, j.z + bz, SWAY + SWAY_LOUD * s.level[r.band])
 		end
 		local under = RIM_Y * 0.5
@@ -1297,6 +1311,7 @@ do
 		if jump and not warm and s.clock - s.drop_at > DROP_GAP then
 			s.drop_at = s.clock
 			s.burst = BURST
+			s.hero.twirl_at = s.time
 			push_off(1)
 		end
 		local age = s.clock - s.drop_at
@@ -1696,7 +1711,7 @@ do
 		local reach = 0.4 * (1 - SQUEEZE * c)
 		local level = bloom and LIT or 5 + lift + floor(2 * s.level[1] + 0.5)
 		for q = 0, 3 do
-			local at = j.spin + (q + 0.5) * pi / 2
+			local at = j.spin + j.twirl + (q + 0.5) * pi / 2
 			local mx, mz = reach * cos(at), reach * sin(at)
 			for loop = 0, 1 do
 				local radius = (0.22 - 0.06 * loop) * (1 - 0.5 * SQUEEZE * c)

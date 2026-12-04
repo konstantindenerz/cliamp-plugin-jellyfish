@@ -338,6 +338,28 @@ func TestLiftBlooms(t *testing.T) {
 	}
 }
 
+// On a drop the bell spins once around its axis, within two seconds, and
+// then turns no further than before.
+func TestDropSpins(t *testing.T) {
+	h := load(t, nil)
+	most, end := 0.0, -1.0
+	for i, s := range run(part{6, "playing", 0.25}, part{6, "playing", 1}) {
+		h.tick(s.bands, 12, 60, tick)
+		twirl, sec := h.numbers("__aim", 2)[1], float64(i)*tick
+		if sec < 5.9 && twirl != 0 {
+			t.Fatalf("it spins at %.2f s, before the drop", sec)
+		}
+		most = max(most, twirl)
+		if sec > 6 && twirl == 0 && end < 0 && most > 0 {
+			end = sec
+		}
+	}
+	t.Logf("turned up to %.2f rad, done at %.2f s", most, end)
+	if most < 2*math.Pi-0.3 || end < 0 || end > 8 {
+		t.Errorf("turned up to %.2f rad, done at %.2f s", most, end)
+	}
+}
+
 // A kick makes the bell clearly brighter.
 func TestKicksShow(t *testing.T) {
 	h := load(t, nil)

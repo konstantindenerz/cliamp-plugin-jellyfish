@@ -7,7 +7,7 @@ The jelly strokes on the beat and glides in between, and the camera rises with i
 - a kick lights up the bell and runs a ring of light down it
 - a snare sends light down the tentacles, one half of them at a time, and lights the arms and the core
 - a hi-hat makes the glitter on the bell and the snow flash
-- a drop makes it bloom for a few seconds: the bell and its glow turn to the drop color, it pushes off a few times in a row and the snow streaks past. The music coming back after a break, or a part that is clearly louder than the rest, counts as a drop too
+- a drop makes it bloom for a few seconds: the bell and its glow turn to the drop color, it pushes off a few times in a row and spins once around its axis. The music coming back after a break, or a part that is clearly louder than the rest, counts as a drop too
 - a loud part of the track is brighter than a quiet one
 - every tentacle follows one band of the spectrum and sways more while that band is loud
 - each stroke leaves a ring of water behind that sinks away
