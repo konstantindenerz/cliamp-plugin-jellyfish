@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	lua "github.com/yuin/gopher-lua"
 )
 
 var update = flag.Bool("update", false, "rewrite the golden frame hashes for this architecture")
@@ -357,6 +359,64 @@ func TestDropSpins(t *testing.T) {
 	t.Logf("turned up to %.2f rad, done at %.2f s", most, end)
 	if most < 2*math.Pi-0.3 || end < 0 || end > 8 {
 		t.Errorf("turned up to %.2f rad, done at %.2f s", most, end)
+	}
+}
+
+// In a bloom the lines of the bell stand out from the glow behind them at
+// least as much as outside of one: it must not turn into a patch of green.
+func TestBloomKeepsTheLines(t *testing.T) {
+	h := load(t, nil)
+	var gap [2]float64
+	var n [2]int
+	for i, s := range run(part{6, "playing", 0.25}, part{8, "playing", 1}) {
+		out := h.tick(s.bands, 40, 140, tick)
+		if i < 100 {
+			continue
+		}
+		k := 0
+		if h.numbers("__drop", 1)[0] > 0.3 {
+			k = 1
+		}
+		for _, row := range parse(out, 40, 140, black) {
+			for _, c := range row {
+				if c.dots != 0 && c.bg != black {
+					gap[k] += math.Abs(luminance(c.fg) - luminance(c.bg))
+					n[k]++
+				}
+			}
+		}
+	}
+	outside, inside := gap[0]/float64(n[0]), gap[1]/float64(n[1])
+	t.Logf("lines against the glow: %.1f outside a bloom, %.1f in one", outside, inside)
+	if n[1] < 1000 || inside < outside {
+		t.Errorf("lines against the glow: %.1f outside a bloom, %.1f in one (%d cells)", outside, inside, n[1])
+	}
+}
+
+// Seen from the side the rings of the bell are thin and add little glow.
+// The glass must not go dark then.
+func TestSideViewKeepsItsGlow(t *testing.T) {
+	glow := func(tip float64) float64 {
+		h := load(t, nil)
+		sum := 0.0
+		for i := range 200 {
+			h.L.CallByParam(lua.P{Fn: h.L.GetGlobal("__tip"), Protect: true}, lua.LNumber(tip))
+			out := h.tick(music(100, float64(i)*tick, 1), 40, 140, tick)
+			if i < 80 {
+				continue
+			}
+			for _, row := range parse(out, 40, 140, black) {
+				for _, c := range row {
+					sum += luminance(c.bg)
+				}
+			}
+		}
+		return sum
+	}
+	usual, side := glow(0), glow(0.32)
+	t.Logf("glow from the side: %.0f%% of the usual", 100*side/usual)
+	if side < 0.6*usual {
+		t.Errorf("glow from the side is %.0f%% of the usual", 100*side/usual)
 	}
 }
 

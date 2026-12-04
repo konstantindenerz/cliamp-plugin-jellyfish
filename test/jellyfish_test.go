@@ -31,6 +31,7 @@ function __hits() return s.kick_at, s.snare_at, s.hat_count end
 function __thump() return s.thump end
 function __drop() return s.drop end
 function __aim() return s.hero.aim_heading, s.hero.twirl end
+function __tip(t) s.hero.tip, s.hero.aim_tip = t, t end
 function __offset() return s.hero.x - s.cam_x, s.hero.y - s.cam_y end
 function __lod() return lod end
 function __path() return s.hero.x, s.hero.y, s.hero.z, s.hero.heading, s.hero.tip, s.cam_x end
@@ -404,6 +405,11 @@ var palette = [16]color.RGBA{
 
 // black is the terminal background of the default theme.
 var black = color.RGBA{0, 0, 0, 255}
+
+// luminance is the brightness of c as the eye sees it (Rec. 709).
+func luminance(c color.RGBA) float64 {
+	return 0.2126*float64(c.R) + 0.7152*float64(c.G) + 0.0722*float64(c.B)
+}
 
 // parse reads a frame the way a terminal would. Faint is drawn halfway to the
 // background.

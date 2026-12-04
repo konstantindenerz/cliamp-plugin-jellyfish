@@ -60,6 +60,10 @@ do
 	-- to the color.
 	local SHADES = { 0.3, 0.42, 0.56, 0.72, 0.86, 1 }
 	local GLOW_MAX, CORE_MAX = 0.4, 0.45
+	-- The drop color is far brighter than the rim, so in a bloom the glow
+	-- takes only this much of it. More and the bell turns into one patch
+	-- of green that hides its lines.
+	local BLOOM_SHARE = 0.75
 
 	-- Ends of each ramp, by theme key.
 	local ENDS = {
@@ -293,7 +297,7 @@ do
 				local key = a * (CORE_LEVELS + 1) + b
 				local share_a, share_b = GLOW_MAX * a / GLOW_LEVELS, CORE_MAX * b / CORE_LEVELS
 				GLOW[key] = key == 0 and "\27[49m" or mix(glow, share_a, share_b)
-				GLOW_BLOOM[key] = key == 0 and "\27[49m" or mix(bloom, share_a, share_b)
+				GLOW_BLOOM[key] = key == 0 and "\27[49m" or mix(bloom, BLOOM_SHARE * share_a, share_b)
 			end
 		end
 	end
@@ -1467,6 +1471,8 @@ do
 	local KICK_FLASH = 0.15 -- s the whole bell is brighter after a kick
 	local SNARE_FLASH = 0.25 -- and the arms and the core after a snare
 	local GLOW_RING = 0.12 -- glow one ring of the bell adds
+	-- Glow of the outline of the bell seen from the side, and its pink.
+	local SIDE_GLOW, SIDE_CORE = 0.45, 0.25
 	local CORE_GLOW = 0.5
 
 	local KICK_RUN = 0.35 -- s the light of a kick takes from the apex to the rim
@@ -1709,7 +1715,9 @@ do
 		local c = j.c
 		local y = -HEIGHT * 0.35 * (1 + STRETCH * c)
 		local reach = 0.4 * (1 - SQUEEZE * c)
-		local level = bloom and LIT or 5 + lift + floor(2 * s.level[1] + 0.5)
+		-- In a bloom a level brighter, but not white: the horseshoes keep
+		-- their shape against the pink glow.
+		local level = 5 + lift + (bloom and 1 or 0) + floor(2 * s.level[1] + 0.5)
 		for q = 0, 3 do
 			local at = j.spin + j.twirl + (q + 0.5) * pi / 2
 			local mx, mz = reach * cos(at), reach * sin(at)
@@ -1775,6 +1783,12 @@ do
 			pump = floor(EDGE_PUMP * thump + 0.5) + max(0, floor(s.swell + 0.5))
 			pump = pump + (s.clock - s.kick_at < KICK_FLASH and 3 or 0)
 		end
+		-- In a bloom the lines light up, so they stand out from the green
+		-- glow behind them.
+		local back = 0
+		if hero and bloom then
+			pump, back = pump + 2, 1
+		end
 
 		-- Glow first: each ring of the bell adds some, so it is densest in
 		-- the middle and fades out to the rim.
@@ -1784,6 +1798,39 @@ do
 				px[m], py[m] = gx[at], gy[at]
 			end
 			fill(glow, around, GLOW_RING * (hero and 2 or 0.8))
+		end
+		-- From the side the rings are thin and hardly add any glow, so the
+		-- bell would go dark. Its outline makes up for that, the more the
+		-- closer it comes to a side view. Seen as usual or from above it
+		-- adds nothing.
+		if hero then
+			local _, _, depth = put(orient(j, 0, -1, 0))
+			local side = max(0, 1 - abs(depth) / (size * SP))
+			if side > 0 then
+				local n = 0
+				for row = 0, latitudes do
+					local left, right = row * around + 1, row * around + 1
+					for m = 2, around do
+						local at = row * around + m
+						if gx[at] < gx[left] then
+							left = at
+						elseif gx[at] > gx[right] then
+							right = at
+						end
+					end
+					n = n + 1
+					px[n], py[n] = gx[left], gy[left]
+					px[2 * (latitudes + 1) - n + 1], py[2 * (latitudes + 1) - n + 1] = gx[right], gy[right]
+				end
+				n = 2 * (latitudes + 1)
+				fill(glow, n, SIDE_GLOW * side)
+				-- The gonads sit in the upper half, so the pink goes there.
+				local half = floor(latitudes / 2) + 1
+				for i = 1, half do
+					px[half + i], py[half + i] = px[n - half + i], py[n - half + i]
+				end
+				fill(pink, 2 * half, SIDE_CORE * side)
+			end
 		end
 
 		-- Tentacles and arms behind the bell are drawn before it, but colors
@@ -1822,7 +1869,7 @@ do
 						local level = base + floor(1.5 * front + 0.5)
 						seg(gx[a], gy[a], gx[b], gy[b], ink(ramp, f, level), level)
 					elseif rim or front > -0.6 then
-						local level = (rim and 2 or 1) - dim
+						local level = (rim and 2 or 1) + back - dim
 						seg(gx[a], gy[a], gx[b], gy[b], ink(ramp, f, level), level)
 					end
 				end
@@ -1950,8 +1997,8 @@ do
 	local function encode()
 		local bloom = s.drop > 0.3
 		local ramp = bloom and GLOW_BLOOM or GLOW
-		-- A drop and a loud part of the track make it glow more.
-		local gain = (1 + GLOW_PUMP * thump) * (1 + 0.5 * s.drop) * (1 + 0.4 * max(0, s.swell))
+		-- A loud part of the track makes it glow more.
+		local gain = (1 + GLOW_PUMP * thump) * (1 + 0.4 * max(0, s.swell))
 		local n, c, d, joined = 0, 0, 0, 0
 		for row = 1, rows do
 			local color, lit, sum_a, sum_b = 0, 0, 0, 0
