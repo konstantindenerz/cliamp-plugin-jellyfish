@@ -466,6 +466,7 @@ local function new_jelly(seed, size, depth, tentacles, nodes, ramp)
 		contract = 0.3, -- s the last stroke took to contract, and to relax
 		relax = 0.8,
 		peak = 0, -- squeeze at the end of the contraction
+		push = 0, -- and how hard that stroke pushes
 		from = 0, -- and at its start
 		c = 0, -- squeeze now, about 0..1
 		due = huge, -- time of its next stroke, for the small ones
@@ -631,7 +632,7 @@ do
 	local LEAN, TIP = 0.8, 0.7
 	local AIM_LEAN, AIM_TIP = 0.7, 0.6
 	local K_TURN = 1 - exp(-0.9 * TICK)
-	local K_CAM_X = 1 - exp(-0.35 * TICK)
+	local CAM_X = 0.35 -- per second, at tempo 1
 	local K_CAM_Y = 1 - exp(-2.4 * TICK)
 	local K_PACE = 1 - exp(-0.6 * TICK)
 	-- Faster music makes it swim harder and the water flow faster. Up to
@@ -682,9 +683,11 @@ do
 		return (x * j.ch - y1 * j.sh) * j.size, (x * j.sh + y1 * j.ch) * j.size, z1 * j.size
 	end
 
-	function stroke(j, strength)
+	-- push is how hard it pushes, if not as hard as it squeezes.
+	function stroke(j, strength, push)
 		j.from = j.c
 		j.peak = max(j.c, strength)
+		j.push = max(j.c, push or strength)
 		j.stroke_at = s.time
 		-- On a fast beat it squeezes quicker and glides less, so the next
 		-- stroke doesn't catch it half open.
@@ -755,7 +758,7 @@ do
 	local function move_jelly(j, lean, active)
 		local age = s.time - j.stroke_at
 		j.c = squeeze(j, age)
-		local thrust = active and age < j.contract and THRUST * j.peak * s.tempo or 0
+		local thrust = active and age < j.contract and THRUST * j.push * s.tempo or 0
 
 		-- Turning back is part of the aim: away from the camera when it came
 		-- close, and the other way round.
@@ -859,7 +862,8 @@ do
 		-- a stroke shows as a lunge but the jelly stays in its place.
 		local x, y = s.cam_x, s.cam_y
 		s.pace = s.pace + (hero.vy * hero.size - s.pace) * K_PACE
-		s.cam_x = x + (hero.x - x) * K_CAM_X
+		-- Faster music, faster swimming: the camera keeps up sideways.
+		s.cam_x = x + (hero.x - x) * (1 - exp(-CAM_X * s.tempo * TICK))
 		s.cam_y = y + (hero.y - y) * K_CAM_Y + s.pace * TICK
 		s.cam_vx, s.cam_vy = (s.cam_x - x) / TICK, (s.cam_y - y) / TICK
 	end
@@ -902,7 +906,8 @@ do
 	local PHASES = 16
 
 	-- It strokes on every beat, so it swims faster to faster music. Above
-	-- ACCENT BPM every other stroke is a weak one, or it would flail.
+	-- ACCENT BPM every other stroke squeezes less, or it would look like it
+	-- flails. It still pushes as hard, so faster is always faster.
 	local ACCENT, WEAK = 120, 0.55
 	local KICK_GAP = 0.9 -- s between strokes on kicks, while there is no tempo
 	local LEAST_GAP = 0.33 -- s between strokes on the beat, when the beat was just re-read
@@ -1164,8 +1169,8 @@ do
 	end
 
 	-- The big jelly strokes, and the small ones answer a moment later.
-	local function push_off(strength)
-		stroke(s.hero, strength)
+	local function push_off(strength, push)
+		stroke(s.hero, strength, push)
 		local period = s.beat > 0 and s.beat or 1.2
 		for _, j in ipairs(s.company) do
 			j.due = s.time + period * (0.35 + 0.3 * hash(j.seed, 10))
@@ -1188,7 +1193,8 @@ do
 			s.beats = s.beats + 1
 			if s.quiet < SILENCE_STOP and s.time - s.hero.stroke_at >= LEAST_GAP then
 				local weak = 60 / s.beat > ACCENT and s.beats % 2 == 0
-				push_off((0.7 + 0.3 * s.loud) * (weak and WEAK or 1))
+				local strength = 0.7 + 0.3 * s.loud
+				push_off(strength * (weak and WEAK or 1), strength)
 			end
 		end
 		s.beat_phase = phase

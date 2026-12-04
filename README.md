@@ -2,7 +2,7 @@
 
 A music visualizer plugin for [cliamp](https://github.com/bjarneo/cliamp): a glowing jellyfish that swims to the beat. It is drawn with Braille dots, the glow of its bell is a background tint behind them.
 
-The jelly strokes on the beat and glides in between, and the camera rises with it through the marine snow. It swims in curves: every few strokes it picks a new direction and turns towards it while it glides, to the sides and also towards you and away, so it grows and shrinks and you see its bell from above or from below. It strokes on every beat, so faster music makes it swim faster: it strokes harder, and the water and the snow flow faster. Lo-fi gives you a calm jelly with long glides, house one that is in a hurry. Above 120 BPM every other stroke is a weak one, so it keeps a rhythm instead of flailing. On top of that:
+The jelly strokes on the beat and glides in between, and the camera rises with it through the marine snow. It swims in curves: every few strokes it picks a new direction and turns towards it while it glides, to the sides and also towards you and away, so it grows and shrinks and you see its bell from above or from below. It strokes on every beat, so faster music makes it swim faster: it strokes more often, and the water and the snow flow faster. Lo-fi gives you a calm jelly with long glides, house one that is in a hurry. Above 120 BPM every other stroke squeezes the bell less, so it keeps a rhythm instead of flailing, but it pushes just as hard. On top of that:
 
 - a kick lights up the bell and runs a ring of light down it
 - a snare sends light down the tentacles, one half of them at a time, and lights the arms and the core
