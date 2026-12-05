@@ -37,7 +37,7 @@ cliamp plugins remove jellyfish
 
 ## Themes
 
-`Ctrl+T` switches to the next theme. The status bar shows its name and the choice is remembered. The key also shows up in the `Ctrl+K` list.
+`Ctrl+T` switches to the next theme. The status bar shows its name and the choice is remembered. The key also shows up in the `Ctrl+K` list. It only works while the jelly is on screen, so other visualizers can use the same key.
 
 | Theme         |                                               |
 | ------------- | --------------------------------------------- |
@@ -99,7 +99,7 @@ glow = "#9a6bff"     # glow of the bell, the rim color if not set
 
 Set `back` to your terminal background. The faint parts fade into it, and the glow is a background color somewhere between it and `glow`. If it doesn't match, the glow shows as dark or bright cells.
 
-A color can also be a palette index (0-255) instead of `#rrggbb`. Such a color follows your terminal theme, but it can't be shaded: it is faint, normal or bright. A ramp between two palette colors switches halfway instead of blending. `glow = "off"` turns the glow off, and so does a palette color for `glow` or `core`.
+The `#` of a color may be left out. A color can also be a palette index (0-255) instead of `#rrggbb`. Such a color follows your terminal theme, but it can't be shaded: it is faint, normal or bright. A ramp between two palette colors switches halfway instead of blending. `glow = "off"` turns the glow off, and so does a palette color for `glow` or `core`.
 
 ## Notes
 

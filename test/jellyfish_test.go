@@ -268,6 +268,15 @@ func (h *host) restart(rows, cols int) {
 	}
 }
 
+// leave calls destroy, as cliamp does when it switches to another visualizer.
+func (h *host) leave() {
+	h.t.Helper()
+	call := lua.P{Fn: h.plugin.RawGetString("destroy"), Protect: true}
+	if err := h.L.CallByParam(call, h.plugin); err != nil {
+		h.t.Fatalf("destroy: %v", err)
+	}
+}
+
 // numbers calls a Lua global that returns n numbers.
 func (h *host) numbers(name string, n int) []float64 {
 	h.t.Helper()
@@ -525,7 +534,7 @@ func TestRegisters(t *testing.T) {
 	if !slices.Equal(permissions, []string{"keymap"}) {
 		t.Errorf("permissions = %v, want only keymap", permissions)
 	}
-	for _, name := range []string{"render", "init"} {
+	for _, name := range []string{"render", "init", "destroy"} {
 		if _, ok := h.plugin.RawGetString(name).(*lua.LFunction); !ok {
 			t.Errorf("plugin has no %s function", name)
 		}

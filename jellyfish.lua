@@ -198,9 +198,12 @@ do
 		-- back to the theme. Returns {r, g, b} or {index = n}, or nil for an
 		-- optional color that isn't set anywhere.
 		local function read_color(key)
-			local value = p:config(key) or ""
-			local hex = value:match("^%s*#(%x%x%x%x%x%x)")
-			local index = not hex and tonumber(value:match("^%s*(%d+)") or "")
+			-- Six hex digits are a color, with or without #. A number on its
+			-- own is a palette index. The space ends a value that has nothing
+			-- after it.
+			local value = (p:config(key) or "") .. " "
+			local hex = value:match("^%s*#?(%x%x%x%x%x%x)%X")
+			local index = not hex and tonumber(value:match("^%s*(%d+)%X") or "")
 			if not hex and not index then
 				if type(def[key]) == "number" then
 					index = def[key]
@@ -308,6 +311,11 @@ end
 -- config still names the same theme, so whichever changed last counts.
 local theme, theme_changed = "abyss", false
 
+-- Time of the last render. Other visualizers bind the same key, so it only
+-- counts while the jelly is on screen. destroy runs when cliamp switches
+-- to another visualizer and clears it.
+local shown_at = -huge
+
 do
 	local cfg_theme = p:config("theme") or ""
 	local saved = cliamp.store.get("theme")
@@ -340,6 +348,10 @@ do
 	local key = (p:config("theme_key") or "ctrl+t"):lower():match("^%s*([%w+_%-]*)")
 	if key ~= "" and key ~= "off" then
 		local ok, err = p:bind(key, "Next theme", function()
+			-- A paused or stopped player renders every 1.5 s.
+			if os.clock() - shown_at > 3 then
+				return
+			end
 			for i, name in ipairs(THEME_ORDER) do
 				if name == theme then
 					return set_theme(THEME_ORDER[i % #THEME_ORDER + 1])
@@ -351,9 +363,10 @@ do
 		end
 	end
 
-	-- cliamp plugins call "Jellyfish" theme [name]
+	-- cliamp plugins call "Jellyfish" theme [name]. The shell splits
+	-- "Tokyo Night" into two arguments.
 	p:command("theme", function(args)
-		local name = find_theme(args[1])
+		local name = find_theme(table.concat(args, " "))
 		if name then
 			set_theme(name)
 			return THEMES[name].title
@@ -2138,6 +2151,10 @@ function p:init()
 	slow_draws = 0
 end
 
+function p:destroy()
+	shown_at = -huge
+end
+
 function p:render(bands, frame, rows, cols)
 	rows, cols = floor(rows), floor(cols)
 	if rows < 1 or cols < 1 then
@@ -2145,6 +2162,7 @@ function p:render(bands, frame, rows, cols)
 	end
 
 	local now = os.clock() -- wall time in cliamp's Lua VM
+	shown_at = now
 	local state = cliamp.player.state()
 	-- The simulation needs to know how much the panel shows.
 	if rows ~= text_rows or cols ~= text_cols then

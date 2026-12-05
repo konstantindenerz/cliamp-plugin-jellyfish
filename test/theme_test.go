@@ -150,6 +150,10 @@ func TestConfig(t *testing.T) {
 	if frame(t, map[string]string{"company": "0"}) == frame(t, nil) {
 		t.Error("company = 0 looks like the default")
 	}
+	// The # of a hex color may be left out.
+	if frame(t, map[string]string{"top": "1e1e2e"}) != frame(t, map[string]string{"top": "#1e1e2e"}) {
+		t.Error(`top = "1e1e2e" is not the color #1e1e2e`)
+	}
 }
 
 // The theme key cycles through the themes, and the pick survives a restart.
@@ -192,9 +196,35 @@ func TestThemeKey(t *testing.T) {
 		t.Error("a press does not show while stopped")
 	}
 
+	// Other visualizers bind the same key. While the jelly isn't on screen,
+	// a press leaves its theme alone.
+	h = load(t, nil)
+	h.tick(music(128, 0, 1), 12, 60, tick)
+	h.clock += 5
+	h.press("ctrl+t")
+	if len(h.said) > 0 {
+		t.Errorf("a press switched the theme while the jelly was not on screen: %q", h.said)
+	}
+	// Right after switching to another visualizer, too.
+	h = load(t, nil)
+	h.tick(music(128, 0, 1), 12, 60, tick)
+	h.leave()
+	h.press("ctrl+t")
+	if len(h.said) > 0 {
+		t.Errorf("a press right after leaving the jelly switched its theme: %q", h.said)
+	}
+	// Back on screen, the key works again.
+	h.restart(12, 60)
+	h.tick(music(128, 0, 1), 12, 60, tick)
+	h.press("ctrl+t")
+	if len(h.said) != 1 {
+		t.Errorf("after coming back, a press gave %q", h.said)
+	}
+
 	// The pick survives a restart.
 	store := map[string]lua.LValue{}
 	h = start(t, nil, store, nil)
+	h.tick(music(128, 0, 1), 12, 60, tick)
 	h.press("ctrl+t")
 	h.press("ctrl+t")
 	twoOn := after(load(t, map[string]string{"theme": names[2]}), 0)
@@ -207,6 +237,7 @@ func TestThemeKey(t *testing.T) {
 		t.Error("the picked theme hides a later config change")
 	}
 	h = start(t, gruvbox, store, nil)
+	h.tick(music(128, 0, 1), 12, 60, tick)
 	h.press("ctrl+t")
 	kode := after(load(t, map[string]string{"theme": "kode"}), 0) // the one after gruvbox
 	if after(start(t, gruvbox, store, nil), 0) != kode {
@@ -215,7 +246,9 @@ func TestThemeKey(t *testing.T) {
 	// A pick that lost against the config stays gone, also when the config
 	// goes back to the theme it had when the pick was made.
 	store = map[string]lua.LValue{}
-	start(t, gruvbox, store, nil).press("ctrl+t")
+	h = start(t, gruvbox, store, nil)
+	h.tick(music(128, 0, 1), 12, 60, tick)
+	h.press("ctrl+t")
 	start(t, map[string]string{"theme": "catppuccin"}, store, nil)
 	if after(start(t, gruvbox, store, nil), 0) != after(load(t, gruvbox), 0) {
 		t.Error("an old pick came back when the config was set back")
@@ -257,7 +290,8 @@ func TestThemeCommand(t *testing.T) {
 	h, want := load(t, nil), load(t, map[string]string{"theme": "tokyo-night"})
 	warmUp(h)
 	warmUp(want)
-	if out := h.call("theme", "Tokyo Night"); out != "Tokyo Night" {
+	// The shell hands over the words of the name one by one.
+	if out := h.call("theme", "Tokyo", "Night"); out != "Tokyo Night" {
 		t.Errorf("the command returned %q", out)
 	}
 	if nextFrame(h) != nextFrame(want) {
