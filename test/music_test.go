@@ -78,7 +78,7 @@ func readBandFile(t testing.TB, path string) recording {
 func strokes(t *testing.T, name string, secs, warm float64) []float64 {
 	t.Helper()
 	r := readBands(t, name)
-	h := load(t, nil)
+	h := blind(t, nil)
 	var at []float64
 	last := h.swimmer().strokeAt
 	for i := range int(secs / tick) {
@@ -131,11 +131,15 @@ func TestStrokesWithTheTempo(t *testing.T) {
 		for _, tc := range tracks {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
+				const secs, warm = 60, 10
 				r := readBands(t, tc.name)
-				at := strokes(t, tc.name, 60, 10)
+				at := strokes(t, tc.name, secs, warm)
 				var gaps []float64
 				for i := 1; i < len(at); i++ {
 					gaps = append(gaps, at[i]-at[i-1])
+				}
+				if len(gaps) == 0 {
+					t.Fatalf("%d strokes in %d s", len(at), secs-warm)
 				}
 				slices.Sort(gaps)
 				want := fold(60/r.bpm, tc.calm)
@@ -224,7 +228,7 @@ func TestHearsTheDrums(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := readBands(t, tc.name)
-			h := load(t, nil)
+			h := blind(t, nil)
 			var found [3][]float64
 			var beats, confidence []float64
 			last := h.numbers("__hits", 3)
@@ -298,7 +302,7 @@ func TestPulseOfTheBeat(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			r := readBands(t, name)
-			h := load(t, nil)
+			h := blind(t, nil)
 			var pulse []float64
 			for _, bands := range r.bands {
 				h.tick(bands, 3, 20, tick)

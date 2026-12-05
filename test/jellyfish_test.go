@@ -35,6 +35,8 @@ function __tip(t) s.hero.tip, s.hero.aim_tip = t, t end
 function __contract() return s.hero.contract, s.confidence end
 function __offset() return s.hero.x - s.cam_x, s.hero.y - s.cam_y end
 function __lod() return lod end
+local drawn = draw
+function __blind(on) draw = on and function() return "" end or drawn end
 function __path() return s.hero.x, s.hero.y, s.hero.z, s.hero.heading, s.hero.tip, s.cam_x end
 function __ropes()
 	local lo, hi = 0, 0
@@ -78,6 +80,23 @@ type host struct {
 func load(t testing.TB, config map[string]string) *host {
 	t.Helper()
 	return start(t, config, map[string]lua.LValue{}, nil)
+}
+
+// blind is load with the drawing switched off, for the tests that only read
+// the state. Most of a tick is drawing, so they run five times faster.
+func blind(t testing.TB, config map[string]string) *host {
+	t.Helper()
+	h := load(t, config)
+	h.see(false)
+	return h
+}
+
+// see switches the drawing on or off. Without it render returns "".
+func (h *host) see(on bool) {
+	h.t.Helper()
+	if err := h.L.CallByParam(lua.P{Fn: h.L.GetGlobal("__blind"), Protect: true}, lua.LBool(!on)); err != nil {
+		h.t.Fatal(err)
+	}
 }
 
 // start loads the plugin the way cliamp does on startup. store is what

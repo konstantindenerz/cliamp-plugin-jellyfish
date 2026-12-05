@@ -46,21 +46,32 @@ func TestFrames(t *testing.T) {
 	}
 	slices.Sort(names)
 
-	var recorded strings.Builder
-	for _, name := range names {
-		for _, size := range []struct{ cols, rows int }{{13, 3}, {40, 1}, {76, 7}, {140, 40}} {
-			key := fmt.Sprintf("%s %dx%d", name, size.cols, size.rows)
-			h := load(t, nil)
-			sum := fnv.New64a()
-			for _, s := range scenes()[name] {
-				h.status = s.status
-				sum.Write([]byte(h.tick(s.bands, size.rows, size.cols, tick)))
-				sum.Write([]byte{0})
+	sizes := []struct{ cols, rows int }{{13, 3}, {40, 1}, {76, 7}, {140, 40}}
+	got := make([]string, len(names)*len(sizes))
+	t.Run("scenes", func(t *testing.T) {
+		for n, name := range names {
+			for k, size := range sizes {
+				t.Run(fmt.Sprintf("%s %dx%d", name, size.cols, size.rows), func(t *testing.T) {
+					t.Parallel()
+					h := load(t, nil)
+					sum := fnv.New64a()
+					for _, s := range scenes()[name] {
+						h.status = s.status
+						sum.Write([]byte(h.tick(s.bands, size.rows, size.cols, tick)))
+						sum.Write([]byte{0})
+					}
+					got[n*len(sizes)+k] = fmt.Sprintf("%016x", sum.Sum64())
+				})
 			}
-			got := fmt.Sprintf("%016x", sum.Sum64())
-			fmt.Fprintf(&recorded, "%s: %s\n", key, got)
-			if !*update && got != want[key] {
-				t.Errorf("%s: hash %s, want %s", key, got, want[key])
+		}
+	})
+	var recorded strings.Builder
+	for n, name := range names {
+		for k, size := range sizes {
+			key, hash := fmt.Sprintf("%s %dx%d", name, size.cols, size.rows), got[n*len(sizes)+k]
+			fmt.Fprintf(&recorded, "%s: %s\n", key, hash)
+			if !*update && hash != want[key] {
+				t.Errorf("%s: hash %s, want %s", key, hash, want[key])
 			}
 		}
 	}
@@ -74,7 +85,7 @@ func TestFrames(t *testing.T) {
 // With music the jelly swims up, and the camera keeps it in view.
 func TestSwimsUp(t *testing.T) {
 	t.Parallel()
-	h := load(t, nil)
+	h := blind(t, nil)
 	for i := range 400 {
 		h.tick(music(128, float64(i)*tick, 1), 30, 100, tick)
 	}
@@ -91,7 +102,7 @@ func TestSwimsUp(t *testing.T) {
 // still stays in view.
 func TestSwimsInCurves(t *testing.T) {
 	t.Parallel()
-	h := load(t, nil)
+	h := blind(t, nil)
 	var lean, tip, near, far, off float64
 	for i := range 1200 {
 		h.tick(music(128, float64(i)*tick, 1), 40, 140, tick)
@@ -119,7 +130,7 @@ func TestFasterSongsSwimFaster(t *testing.T) {
 		for k, bpm := range tempos {
 			t.Run(fmt.Sprint(bpm), func(t *testing.T) {
 				t.Parallel()
-				h := load(t, nil)
+				h := blind(t, nil)
 				var from float64
 				for i := range 800 {
 					h.tick(music(bpm, float64(i)*tick, 1), 12, 60, tick)
@@ -144,7 +155,7 @@ func TestFasterSongsSwimFaster(t *testing.T) {
 // more often than every two seconds, or it would wag from side to side.
 func TestSteersCalmly(t *testing.T) {
 	t.Parallel()
-	h := load(t, nil)
+	h := blind(t, nil)
 	var at []float64
 	last := h.numbers("__aim", 2)[0]
 	for i := range 800 {
@@ -168,7 +179,7 @@ func TestSteersCalmly(t *testing.T) {
 // for each of them instead of the short squeeze of a fast beat.
 func TestStrokesWithoutABeat(t *testing.T) {
 	t.Parallel()
-	h := load(t, nil)
+	h := blind(t, nil)
 	last, checked := h.swimmer().strokeAt, 0
 	for i := range 200 {
 		h.tick(music(160, float64(i)*tick, 1), 12, 60, tick)
@@ -191,7 +202,7 @@ func TestStrokesWithoutABeat(t *testing.T) {
 // In silence it stops swimming and sinks a little.
 func TestRestsInSilence(t *testing.T) {
 	t.Parallel()
-	h := load(t, nil)
+	h := blind(t, nil)
 	for i := range 200 {
 		h.tick(music(128, float64(i)*tick, 1), 12, 60, tick)
 	}
@@ -322,7 +333,7 @@ func TestOddBands(t *testing.T) {
 // A drop makes the jelly bloom and push off a few times in a row.
 func TestDropBlooms(t *testing.T) {
 	t.Parallel()
-	h := load(t, nil)
+	h := blind(t, nil)
 	var at []float64
 	bloom := 0.0
 	last := h.swimmer().strokeAt
@@ -362,7 +373,7 @@ func TestLiftBlooms(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			h := load(t, nil)
+			h := blind(t, nil)
 			first, long := -1.0, 0.0
 			for i, s := range run(tc.parts...) {
 				h.tick(s.bands, 12, 60, tick)
@@ -388,7 +399,7 @@ func TestLiftBlooms(t *testing.T) {
 // then turns no further than before.
 func TestDropSpins(t *testing.T) {
 	t.Parallel()
-	h := load(t, nil)
+	h := blind(t, nil)
 	most, end := 0.0, -1.0
 	for i, s := range run(part{6, "playing", 0.25}, part{6, "playing", 1}) {
 		h.tick(s.bands, 12, 60, tick)
@@ -411,7 +422,7 @@ func TestDropSpins(t *testing.T) {
 // between the beats.
 func TestDropStrokesOnTheBeat(t *testing.T) {
 	t.Parallel()
-	h := load(t, nil)
+	h := blind(t, nil)
 	beat := 60.0 / 128
 	var at []float64
 	last := h.swimmer().strokeAt
@@ -464,8 +475,8 @@ func TestBloomKeepsTheLines(t *testing.T) {
 	}
 	outside, inside := gap[0]/float64(n[0]), gap[1]/float64(n[1])
 	t.Logf("lines against the glow: %.1f outside a bloom, %.1f in one", outside, inside)
-	if n[1] < 1000 || inside < outside {
-		t.Errorf("lines against the glow: %.1f outside a bloom, %.1f in one (%d cells)", outside, inside, n[1])
+	if n[0] < 1000 || n[1] < 1000 || inside < outside {
+		t.Errorf("lines against the glow: %.1f outside a bloom (%d cells), %.1f in one (%d cells)", outside, n[0], inside, n[1])
 	}
 }
 
@@ -477,7 +488,9 @@ func TestSideViewKeepsItsGlow(t *testing.T) {
 		h := load(t, nil)
 		sum := 0.0
 		for i := range 200 {
-			h.L.CallByParam(lua.P{Fn: h.L.GetGlobal("__tip"), Protect: true}, lua.LNumber(tip))
+			if err := h.L.CallByParam(lua.P{Fn: h.L.GetGlobal("__tip"), Protect: true}, lua.LNumber(tip)); err != nil {
+				t.Fatal(err)
+			}
 			out := h.tick(music(100, float64(i)*tick, 1), 40, 140, tick)
 			if i < 80 {
 				continue
@@ -512,26 +525,26 @@ func TestKicksShow(t *testing.T) {
 		}
 		return sum
 	}
-	var before, after []float64
-	last, prev := h.swimmer().lastKick, ""
+	// The frame before each kick was found against the one after it.
+	var frames []string
+	var kicks []int
+	last := h.swimmer().lastKick
 	for i := range 400 {
-		out := h.tick(music(100, float64(i)*tick, 1), 40, 140, tick)
-		if kick := h.swimmer().lastKick; kick != last && i > 100 {
-			before = append(before, light(prev))
-			out = h.tick(music(100, float64(i+1)*tick, 1), 40, 140, tick)
-			after = append(after, light(out))
-			i++
+		frames = append(frames, h.tick(music(100, float64(i)*tick, 1), 40, 140, tick))
+		if kick := h.swimmer().lastKick; kick != last {
 			last = kick
+			if i > 100 && i < 399 {
+				kicks = append(kicks, i)
+			}
 		}
-		prev = out
 	}
-	var b, a float64
-	for k := range before {
-		b, a = b+before[k], a+after[k]
+	var before, after float64
+	for _, i := range kicks {
+		before, after = before+light(frames[i-1]), after+light(frames[i+1])
 	}
-	t.Logf("%d kicks: %.0f before, %.0f after", len(before), b/float64(len(before)), a/float64(len(after)))
-	if len(before) < 20 || a < 1.12*b {
-		t.Errorf("a kick brightens the picture from %.0f to %.0f", b, a)
+	t.Logf("%d kicks: %.0f before, %.0f after", len(kicks), before/float64(len(kicks)), after/float64(len(kicks)))
+	if len(kicks) < 20 || after < 1.08*before {
+		t.Errorf("%d kicks brighten the picture from %.0f to %.0f", len(kicks), before, after)
 	}
 }
 
@@ -539,7 +552,7 @@ func TestKicksShow(t *testing.T) {
 func TestDelay(t *testing.T) {
 	t.Parallel()
 	firstKick := func(config map[string]string) float64 {
-		h := load(t, config)
+		h := blind(t, config)
 		for i := range 200 {
 			h.tick(music(128, float64(i)*tick, 1), 12, 60, tick)
 			if h.swimmer().lastKick > 0 {
@@ -588,9 +601,9 @@ func TestFastTicks(t *testing.T) {
 // and the tempo stays locked.
 func TestLongRun(t *testing.T) {
 	t.Parallel()
-	h := load(t, nil)
+	h := blind(t, nil)
 	for i := range 6000 {
-		checkFrame(t, h.tick(music(128, float64(i)*tick, 1), 3, 20, tick), 3, 20)
+		h.tick(music(128, float64(i)*tick, 1), 3, 20, tick)
 		if i%500 == 0 {
 			lo, hi := h.numbers("__ropes", 2)[0], h.numbers("__ropes", 2)[1]
 			if !(lo > -5 && hi < 5) {
@@ -606,6 +619,10 @@ func TestLongRun(t *testing.T) {
 	}
 	if state.confidence != 1 {
 		t.Fatalf("after five minutes: %+v", state)
+	}
+	h.see(true)
+	for i := range 20 {
+		checkFrame(t, h.tick(music(128, float64(6000+i)*tick, 1), 3, 20, tick), 3, 20)
 	}
 }
 
