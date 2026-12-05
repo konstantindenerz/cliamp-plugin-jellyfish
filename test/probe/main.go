@@ -9,7 +9,7 @@
 //	go run . -pcm dir -bands out ../../jellyfish.lua # and write their bands to out
 //	go run . -tap latest ../../jellyfish.lua         # what a plugin got before cliamp#738
 //
-// It is a separate module because it needs a checkout of cliamp, see go.mod.
+// It is a separate module because it needs cliamp itself, v2.5.0 or newer.
 package main
 
 import (

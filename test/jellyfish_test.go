@@ -114,15 +114,20 @@ func start(t testing.TB, config map[string]string, store map[string]lua.LValue, 
 	t.Cleanup(h.L.Close)
 	L := h.L
 
-	// The same sandbox as luaplugin/sandbox.go in cliamp.
-	for _, name := range []string{"dofile", "loadfile", "load", "loadstring", "require", "module", "package", "debug", "io"} {
+	// The same sandbox as luaplugin/sandbox.go in cliamp v2.5.0, without its
+	// limits on string sizes.
+	for _, name := range []string{
+		"dofile", "loadfile", "load", "loadstring", "require", "module", "_printregs", "collectgarbage",
+		"package", "debug", "io", "channel",
+	} {
 		L.SetGlobal(name, lua.LNil)
 	}
 	L.SetGlobal("print", L.NewFunction(func(*lua.LState) int { return 0 }))
-	system := L.GetGlobal("os").(*lua.LTable)
-	for _, name := range []string{"execute", "remove", "rename", "exit", "setlocale", "tmpname"} {
-		system.RawSetString(name, lua.LNil)
+	system := L.NewTable()
+	for _, name := range []string{"date", "difftime", "getenv", "time"} {
+		system.RawSetString(name, L.GetGlobal("os").(*lua.LTable).RawGetString(name))
 	}
+	L.SetGlobal("os", system)
 	system.RawSetString("clock", L.NewFunction(func(L *lua.LState) int {
 		h.clock += h.cost
 		L.Push(lua.LNumber(h.clock))

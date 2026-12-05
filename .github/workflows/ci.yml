@@ -2,6 +2,7 @@ name: CI
 
 on:
   push:
+    branches: [main]
   pull_request:
 
 permissions:
@@ -37,3 +38,6 @@ jobs:
       - name: Test
         working-directory: test
         run: go test -timeout 20m ./...
+      - name: Probe
+        working-directory: test/probe
+        run: go vet ./...
