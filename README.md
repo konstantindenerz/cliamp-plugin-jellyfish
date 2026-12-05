@@ -2,7 +2,7 @@
 
 A music visualizer plugin for [cliamp](https://github.com/bjarneo/cliamp): a glowing jellyfish that swims to the beat. It is drawn with Braille dots, the glow of its bell is a background tint behind them.
 
-The jelly strokes on the beat and glides in between, and the camera rises with it through the marine snow. It swims in curves: every few strokes it picks a new direction and turns towards it while it glides, to the sides and also towards you and away, so it grows and shrinks and you see its bell from above or from below. It strokes on every beat, so faster music makes it swim faster: it strokes more often, and the water and the snow flow faster. Lo-fi gives you a calm jelly with long glides, house one that is in a hurry. Above 120 BPM every other stroke squeezes the bell less, so it keeps a rhythm instead of flailing, but it pushes just as hard. On top of that:
+The jelly strokes on every beat and glides in between, and the camera rises with it through the marine snow. It swims in curves: every few seconds it picks a new direction and turns towards it while it glides, to the sides and also towards you and away, so it grows and shrinks and you see its bell from above or from below. Faster music makes it swim faster: it strokes more often, and the water and the snow flow faster. Lo-fi gives you a calm jelly with long glides, house one that is in a hurry. Above 120 BPM every other stroke squeezes the bell less, so it keeps a rhythm instead of flailing, but it pushes just as hard. On top of that:
 
 - a kick lights up the bell and runs a ring of light down it
 - a snare sends light down the tentacles, one half of them at a time, and lights the arms and the core
@@ -17,7 +17,7 @@ The tentacles and the four oral arms are chains of nodes that hang in the water,
 
 ## Requirements
 
-- A cliamp that hands plugins the audio as it plays ([bjarneo/cliamp#738](https://github.com/bjarneo/cliamp/pull/738)). With an older one the plugin gets the audio in steps and ahead of the sound: the reactions come early, and on fast music it can read the beat wrong, so the jelly strokes off the beat. `delay_ms = 175` lines up the reactions, the beat needs the newer cliamp.
+- cliamp v2.5.0 or newer, which hands plugins the audio as it plays. With an older one the plugin gets the audio in steps and ahead of the sound: the reactions come early, and on fast music it can read the beat wrong, so the jelly strokes off the beat.
 - A terminal font with the Braille block (U+2800 to U+28FF).
 - A terminal with 24-bit color for the shades and the glow. The `terminal` theme gets by with the palette colors.
 
@@ -72,8 +72,6 @@ Nothing is required. These are the optional keys with their defaults:
 theme = "abyss"
 # Key that switches the theme, "off" for none.
 theme_key = "ctrl+t"
-# Delay the reaction by this much if the jelly is ahead of the sound.
-delay_ms = 0
 # How strongly it lights up on the beat: 0 is off, 2 is double.
 pulse = 1
 # Tentacles of the big jelly, 6 to 24.
@@ -91,7 +89,7 @@ rim = "#9a6bff"      # rim of the bell, tips of the tentacles
 core = "#ff5fa8"     # gonads, oral arms, pink glow
 tentacle = "#c4f4ff" # roots of the tentacles, the snow
 small = "#ff7a6e"    # the small jellies
-hot = "#f4fdff"      # flashes of the hi-hats and snares
+hot = "#f4fdff"      # flashes of the kicks, snares and hi-hats
 drop = "#6dffc8"     # the bloom
 back = "#000000"     # terminal background
 glow = "#9a6bff"     # glow of the bell, the rim color if not set
@@ -126,7 +124,7 @@ cd test && go test ./...
 
 `test/testdata/bands` contains what cliamp's spectrum analysis makes of synthetic drum tracks, recorded with `test/probe`. The tests check that the plugin finds the drums and the tempo in them, and that it strokes on the beat of each of them.
 
-The probe also runs your own music through cliamp's analysis and prints what the jelly makes of it: tempo, drums, drops, strokes per minute and how fast it swims. It is a module of its own because it needs a checkout of cliamp with [bjarneo/cliamp#738](https://github.com/bjarneo/cliamp/pull/738) next to this repository, see `test/probe/go.mod`.
+The probe also runs your own music through cliamp's analysis and prints what the jelly makes of it: tempo, drums, drops, strokes per minute and how fast it swims. It is a module of its own because it builds against cliamp itself, see `test/probe/go.mod`.
 
 ```sh
 mkdir /tmp/pcm

@@ -548,25 +548,6 @@ func TestKicksShow(t *testing.T) {
 	}
 }
 
-// delay_ms holds the bands back, so a kick shows that much later.
-func TestDelay(t *testing.T) {
-	t.Parallel()
-	firstKick := func(config map[string]string) float64 {
-		h := blind(t, config)
-		for i := range 200 {
-			h.tick(music(128, float64(i)*tick, 1), 12, 60, tick)
-			if h.swimmer().lastKick > 0 {
-				return h.clock
-			}
-		}
-		t.Fatal("no kick")
-		return 0
-	}
-	if now, late := firstKick(nil), firstKick(map[string]string{"delay_ms": "200"}); math.Abs(late-now-0.2) > 1e-9 {
-		t.Fatalf("first kick at %.2f s, with delay_ms = 200 at %.2f s", now, late)
-	}
-}
-
 // Older cliamp ticks every 16 ms with --visualizer-60fps. The plugin should
 // still draw at most once per 40 ms and find the same kicks.
 func TestFastTicks(t *testing.T) {

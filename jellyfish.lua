@@ -391,10 +391,6 @@ do
 	end)
 end
 
--- delay_ms holds the bands back, for a cliamp that hands plugins the audio
--- before it is heard. In ticks, one second at most.
-local DELAY = floor(conf_num("delay_ms", 0, 0, 1000) / (TICK * 1000) + 0.5)
-
 -- pulse scales how much of the beat shows: 0 is off, 2 is double.
 local PULSE = conf_num("pulse", 1, 0, 2)
 
@@ -581,9 +577,6 @@ local function reset()
 		level = filled(BANDS, 0), -- each band within its range, smoothed
 		prev = filled(BANDS, 0),
 		typical = { 0, 0, 0 }, -- usual hit strength per drum
-		delay_ring = {}, -- the bands of the last DELAY ticks
-		delay_at = 0,
-		delayed = filled(BANDS, 0),
 		last_bands = filled(BANDS, 0), -- the bands of the previous frame
 		clean = filled(BANDS, 0),
 		mid_bands = filled(BANDS, 0),
@@ -619,9 +612,6 @@ local function reset()
 	}
 	for _, o in ipairs(s.onsets) do
 		o.mean, o.dev, o.since, o.over = 0.03, 0.02, o.gap, 0
-	end
-	for i = 1, DELAY do
-		s.delay_ring[i] = filled(BANDS, 0)
 	end
 	for i = 1, 6 do
 		s.rings[i] = { at = -huge }
@@ -1374,19 +1364,6 @@ do
 		end
 	end
 
-	-- Swaps the bands for those of DELAY ticks ago.
-	local function delay(bands)
-		if DELAY == 0 then
-			return bands
-		end
-		s.delay_at = s.delay_at % DELAY + 1
-		local slot, late = s.delay_ring[s.delay_at], s.delayed
-		for i = 1, BANDS do
-			late[i], slot[i] = slot[i], bands[i]
-		end
-		return late
-	end
-
 	-- cliamp smooths the bands and hands over their state at the end of a
 	-- frame, with a faster attack than release. These are its two rates.
 	local EASE_UP, EASE_DOWN = 34, 10
@@ -1406,7 +1383,6 @@ do
 	-- One tick of playback.
 	local function step(bands)
 		s.hush, s.slow = 1, 0
-		bands = delay(bands)
 		s.loud = s.loud + (track_levels(bands) - s.loud) * K_LOUD
 		s.clock, s.time = s.clock + TICK, s.time + TICK
 		if not s.playing then
@@ -1445,13 +1421,9 @@ do
 		bands = clean
 		local last = s.last_bands
 		if not s.playing then
-			-- Nothing to ease from after a break, and nothing from before it
-			-- to play late.
+			-- Nothing to ease from after a break.
 			for i = 1, BANDS do
 				last[i] = bands[i]
-				for _, slot in ipairs(s.delay_ring) do
-					slot[i] = bands[i]
-				end
 			end
 		end
 		for i = 1, steps - 1 do

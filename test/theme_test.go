@@ -121,10 +121,10 @@ func TestConfig(t *testing.T) {
 		// The glow takes the rim color, and a palette color has no shades.
 		{"palette rim", map[string]string{"top": "6", "rim": "6"}, "\x1b[22;36m", false},
 		{"palette rim, glow color", map[string]string{"rim": "6", "glow": "#3050ff"}, "\x1b[22;", true},
-		{"comment after the value", map[string]string{"top": "244  # gray", "delay_ms": "100 # ms"}, "38;5;244m", true},
-		{"junk", map[string]string{"top": "abc", "rim": "#12", "core": "-5", "hot": "", "back": "7", "delay_ms": "x",
+		{"comment after the value", map[string]string{"top": "244  # gray", "pulse": "2 # double"}, "38;5;244m", true},
+		{"junk", map[string]string{"top": "abc", "rim": "#12", "core": "-5", "hot": "", "back": "7",
 			"glow": "on", "tentacles": "many", "company": "-1", "pulse": "loud"}, "\x1b[22;38;2;", true},
-		{"too big", map[string]string{"top": "70000", "delay_ms": "99999999999", "tentacles": "1000", "company": "50"},
+		{"too big", map[string]string{"top": "70000", "pulse": "99999999999", "tentacles": "1000", "company": "50"},
 			"38;5;255m", true},
 		{"escape codes", map[string]string{"top": "7\x1b]0;x\x07", "rim": "#ffffff\x1b[2J"}, "\x1b[22;", true},
 		{"few tentacles", map[string]string{"tentacles": "6", "company": "0"}, "\x1b[22;38;2;", true},
