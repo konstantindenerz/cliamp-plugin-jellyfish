@@ -313,6 +313,46 @@ func TestLevelOfDetail(t *testing.T) {
 	}
 }
 
+// A big panel never draws fast enough for the quick way back. There the
+// detail comes back step by step while the draws are not slow. If full detail
+// is what makes them slow, it tries that less and less often.
+func TestLevelOfDetailOnABigPanel(t *testing.T) {
+	t.Parallel()
+	h := load(t, nil)
+	lod := func() float64 { return h.numbers("__lod", 1)[0] }
+	h.cost = 0.035
+	for i := range 10 {
+		h.tick(music(128, float64(i)*tick, 1), 3, 20, tick)
+	}
+	if lod() != 4 {
+		t.Fatalf("level of detail %v after slow draws, want 4", lod())
+	}
+	h.cost = 0.018
+	for i := range 200 {
+		h.tick(music(128, float64(10+i)*tick, 1), 3, 20, tick)
+	}
+	if lod() != 1 {
+		t.Errorf("level of detail %v after 200 draws of 18 ms, want 1", lod())
+	}
+
+	// Half a minute on a terminal that is only slow at full detail.
+	changes, last := 0, lod()
+	for i := range 600 {
+		h.cost = 0.02
+		if last == 1 {
+			h.cost = 0.035
+		}
+		h.tick(music(128, float64(210+i)*tick, 1), 3, 20, tick)
+		if now := lod(); now != last {
+			changes, last = changes+1, now
+		}
+	}
+	t.Logf("%d changes of the level in half a minute", changes)
+	if changes > 10 {
+		t.Errorf("the level of detail changed %d times in half a minute", changes)
+	}
+}
+
 // Bands that are not numbers cliamp should ever send don't break the picture.
 func TestOddBands(t *testing.T) {
 	t.Parallel()

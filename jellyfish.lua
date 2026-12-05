@@ -2119,13 +2119,19 @@ local DRAW_GAP = 0.04 -- s between two draws
 
 -- cliamp gives render 50 ms and keeps the old frame if it takes longer. Two
 -- draws in a row slower than SLOW drop a level of detail, a draw faster than
--- SWIFT brings one back.
+-- SWIFT brings one back. A big panel never draws that fast, so there a level
+-- comes back after STEADY draws in a row that were not slow. If that level
+-- turns out too slow again, the next try waits twice as long, up to a minute.
 local SLOW, SWIFT = 0.03, 0.012
 local MAX_LOD = 4
+local STEADY, MAX_STEADY = 40, 1200
 
 local last_at, last_frame, backlog = nil, nil, 0
 local text, text_rows, text_cols -- the last frame drawn, and its size
 local dirty, drawing, drawn_at, slow_draws = true, false, 0, 0
+-- Draws in a row that were not slow, how many it takes to try more detail,
+-- and whether the last change of the level was such a try.
+local steady_draws, patience, tried = 0, STEADY, false
 
 -- init keeps the level of detail: the terminal is still as fast or slow.
 function p:init()
@@ -2200,10 +2206,21 @@ function p:render(bands, frame, rows, cols)
 		drawing = false
 		local took = os.clock() - now
 		slow_draws = took > SLOW and slow_draws + 1 or 0
+		steady_draws = took > SLOW and 0 or steady_draws + 1
 		if slow_draws > 1 and lod < MAX_LOD then
 			lod, slow_draws = lod + 1, 0
+			if tried then
+				patience, tried = min(MAX_STEADY, 2 * patience), false
+			end
 		elseif took < SWIFT and lod > 1 then
 			lod = lod - 1
+		elseif steady_draws >= patience then
+			steady_draws = 0
+			if lod > 1 then
+				lod, tried = lod - 1, true
+			else
+				patience, tried = STEADY, false -- full detail holds
+			end
 		end
 		dirty, drawn_at = false, now
 	end
