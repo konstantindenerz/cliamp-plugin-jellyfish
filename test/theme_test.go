@@ -115,6 +115,7 @@ func TestConfig(t *testing.T) {
 	}{
 		{"defaults", nil, "\x1b[22;38;2;", true},
 		{"no glow", map[string]string{"glow": "off"}, "\x1b[22;38;2;", false},
+		{"no glow, spelled Off", map[string]string{"glow": "Off"}, "\x1b[22;38;2;", false},
 		{"glow color", map[string]string{"glow": "#ff0000"}, "\x1b[48;2;", true},
 		{"palette glow", map[string]string{"glow": "4"}, "\x1b[22;38;2;", false},
 		// The glow takes the rim color, and a palette color has no shades.
@@ -153,6 +154,23 @@ func TestConfig(t *testing.T) {
 	// The # of a hex color may be left out.
 	if frame(t, map[string]string{"top": "1e1e2e"}) != frame(t, map[string]string{"top": "#1e1e2e"}) {
 		t.Error(`top = "1e1e2e" is not the color #1e1e2e`)
+	}
+	// A color that can't be read gives the one of the theme and a line in
+	// the log, once and not again when the theme changes.
+	plain := frame(t, nil)
+	for _, value := range []string{"#fff", "red", "0x10", "5.5"} {
+		h := load(t, map[string]string{"top": value})
+		warmUp(h)
+		if nextFrame(h) != plain {
+			t.Errorf("top = %q changes the picture", value)
+		}
+		h.press("ctrl+t")
+		if len(h.warned) != 1 || !strings.Contains(h.warned[0], "top") {
+			t.Errorf("warnings for top = %q: %q", value, h.warned)
+		}
+	}
+	if h := load(t, map[string]string{"top": "244  # gray", "rim": "1e1e2e", "hot": ""}); len(h.warned) != 0 {
+		t.Errorf("warnings for colors that are fine: %q", h.warned)
 	}
 }
 
@@ -268,6 +286,8 @@ func TestThemeKey(t *testing.T) {
 	}{
 		{"ctrl+n", "ctrl+n", nil},
 		{" Ctrl+N  # next", "ctrl+n", nil},
+		{"ctrl+]", "ctrl+]", nil},
+		{"alt+. # next", "alt+.", nil},
 		{"off", "", nil},
 		{"", "", nil},
 		{"ctrl+t", "", []string{"ctrl+t"}},
@@ -301,7 +321,8 @@ func TestThemeCommand(t *testing.T) {
 	if !strings.Contains(list, "* Tokyo Night") || !strings.Contains(list, "  Abyss") {
 		t.Errorf("the command listed\n%s", list)
 	}
-	if h.call("theme", "no such theme") != list {
-		t.Error("an unknown name should list the themes")
+	// An unknown name says so and lists them too.
+	if out := h.call("theme", "No", "Such"); out != "unknown theme: No Such\n"+list {
+		t.Errorf("an unknown name returned\n%s", out)
 	}
 }

@@ -191,6 +191,8 @@ do
 		return "38;5;" .. n
 	end
 
+	local unread = {} -- color keys that were warned about
+
 	function apply_theme(name)
 		local def = THEMES[name]
 
@@ -203,8 +205,13 @@ do
 			-- after it.
 			local value = (p:config(key) or "") .. " "
 			local hex = value:match("^%s*#?(%x%x%x%x%x%x)%X")
-			local index = not hex and tonumber(value:match("^%s*(%d+)%X") or "")
+			local index = not hex and tonumber(value:match("^%s*(%d+)%s") or "")
 			if not hex and not index then
+				-- "#fff" or "red". Say so once, not on every theme change.
+				if value:match("%S") and not unread[key] then
+					unread[key] = true
+					cliamp.log.warn("can't read the color " .. key .. ", using the one of the theme")
+				end
 				if type(def[key]) == "number" then
 					index = def[key]
 				else
@@ -275,7 +282,7 @@ do
 		-- glow = "off" or a color; the default is the rim color. It is a
 		-- background color in shades, so it needs RGB.
 		GLOW, GLOW_BLOOM, glow_on = {}, {}, false
-		if (p:config("glow") or ""):match("^%s*off") then
+		if (p:config("glow") or ""):lower():match("^%s*off") then
 			return
 		end
 		local glow, core = read_color("glow") or colors.rim, colors.core
@@ -344,8 +351,9 @@ do
 		cliamp.message("Jellyfish: " .. THEMES[name].title)
 	end
 
-	-- theme_key = "off" leaves the key unbound.
-	local key = (p:config("theme_key") or "ctrl+t"):lower():match("^%s*([%w+_%-]*)")
+	-- theme_key = "off" leaves the key unbound. The key is the first word,
+	-- so a comment after it is dropped and "ctrl+]" stays whole.
+	local key = (p:config("theme_key") or "ctrl+t"):lower():match("^%s*(%S*)")
 	if key ~= "" and key ~= "off" then
 		local ok, err = p:bind(key, "Next theme", function()
 			-- A paused or stopped player renders every 1.5 s.
@@ -366,14 +374,18 @@ do
 	-- cliamp plugins call "Jellyfish" theme [name]. The shell splits
 	-- "Tokyo Night" into two arguments.
 	p:command("theme", function(args)
-		local name = find_theme(table.concat(args, " "))
+		local asked = table.concat(args, " ")
+		local name = find_theme(asked)
 		if name then
 			set_theme(name)
 			return THEMES[name].title
 		end
 		local lines = {}
-		for i, known in ipairs(THEME_ORDER) do
-			lines[i] = (known == theme and "* " or "  ") .. THEMES[known].title
+		if asked:match("%S") then
+			lines[1] = "unknown theme: " .. asked
+		end
+		for _, known in ipairs(THEME_ORDER) do
+			lines[#lines + 1] = (known == theme and "* " or "  ") .. THEMES[known].title
 		end
 		return table.concat(lines, "\n")
 	end)
