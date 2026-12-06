@@ -218,6 +218,22 @@ func TestRestsInSilence(t *testing.T) {
 	}
 }
 
+// In silence the bell stops pulsing too. It used to pulse on at the old
+// tempo for eight seconds.
+func TestNoPulseInSilence(t *testing.T) {
+	t.Parallel()
+	h := blind(t, nil)
+	for i := range 400 {
+		h.tick(music(128, float64(i)*tick, 1), 12, 60, tick)
+	}
+	for i := range 200 {
+		h.tick([10]float64{}, 12, 60, tick)
+		if pulse := h.numbers("__thump", 1)[0]; i >= 20 && pulse > 0.05 {
+			t.Fatalf("a pulse of %.2f, %.2f s into the silence", pulse, float64(i+1)*tick)
+		}
+	}
+}
+
 // A drop just before the sound stops: the strokes it still owes are
 // forgotten. It used to push off once more, eight seconds into the silence.
 func TestDropEndsInSilence(t *testing.T) {
@@ -239,25 +255,32 @@ func TestDropEndsInSilence(t *testing.T) {
 	}
 }
 
-// After a few seconds of silence the next track is read like the first one.
-// Lo-fi after techno used to swim at twice its tempo for twenty seconds,
-// until the highs of the techno had left the averages.
-func TestNewTrackAfterSilence(t *testing.T) {
+// After a stop or a few seconds of silence the next track is read like the
+// first one. Lo-fi after techno used to swim at twice its tempo for twenty
+// seconds, until the highs of the techno had left the averages.
+func TestNewTrack(t *testing.T) {
 	t.Parallel()
-	h := blind(t, nil)
-	techno, lofi := readBands(t, "techno"), readBands(t, "lofi")
-	for i := range 600 {
-		h.tick(techno.bands[i%len(techno.bands)], 3, 20, tick)
-	}
-	for range 80 {
-		h.tick([10]float64{}, 3, 20, tick)
-	}
-	for i := range 200 {
-		h.tick(lofi.bands[i%len(lofi.bands)], 3, 20, tick)
-	}
-	want := fold(60/lofi.bpm, true)
-	if now := h.swimmer(); math.Abs(now.beat-want) > 0.04*want || now.confidence < 0.5 {
-		t.Errorf("ten seconds into the lo-fi: beat %.2f s, confidence %.2f; want %.2f s", now.beat, now.confidence, want)
+	for _, gap := range []part{{4, "playing", 0}, {1, "stopped", 0}} {
+		t.Run(gap.status, func(t *testing.T) {
+			t.Parallel()
+			h := blind(t, nil)
+			techno, lofi := readBands(t, "techno"), readBands(t, "lofi")
+			for i := range 600 {
+				h.tick(techno.bands[i%len(techno.bands)], 3, 20, tick)
+			}
+			h.status = gap.status
+			for range int(gap.secs / tick) {
+				h.tick([10]float64{}, 3, 20, tick)
+			}
+			h.status = "playing"
+			for i := range 200 {
+				h.tick(lofi.bands[i%len(lofi.bands)], 3, 20, tick)
+			}
+			want := fold(60/lofi.bpm, true)
+			if now := h.swimmer(); math.Abs(now.beat-want) > 0.04*want || now.confidence < 0.5 {
+				t.Errorf("ten seconds into the lo-fi: beat %.2f s, confidence %.2f; want %.2f s", now.beat, now.confidence, want)
+			}
+		})
 	}
 }
 
@@ -482,6 +505,8 @@ func TestLiftBlooms(t *testing.T) {
 	}{
 		{"chorus", []part{{30, "playing", 0.6}, {8, "playing", 1}}, 30},
 		{"break", []part{{10, "playing", 1}, {3, "playing", 0.35}, {8, "playing", 1}}, 13},
+		{"silent break", []part{{10, "playing", 1}, {2, "playing", 0}, {8, "playing", 1}}, 12},
+		{"break into silence", []part{{10, "playing", 1}, {3, "playing", 0.35}, {0.5, "playing", 0}, {8, "playing", 1}}, 13.5},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

@@ -1225,11 +1225,14 @@ do
 		-- just re-read, so require most of a beat since the last one. The
 		-- phase is followed also while the beat is unsure, so the first
 		-- beat after that lands where it should.
-		if s.confidence >= SURE and phase < s.beat_phase and s.played - s.predicted_at > 0.6 * s.beat then
+		-- Not in silence: the tempo is trusted for seconds after the sound
+		-- has stopped, and the bell would go on pulsing.
+		local sound = s.quiet < SILENCE_STOP
+		if sound and s.confidence >= SURE and phase < s.beat_phase and s.played - s.predicted_at > 0.6 * s.beat then
 			s.predicted_at = s.played
 			thump(BEAT_THUMP * s.confidence)
 			s.beats = s.beats + 1
-			if s.quiet < SILENCE_STOP and s.time - s.hero.stroke_at >= LEAST_GAP then
+			if s.time - s.hero.stroke_at >= LEAST_GAP then
 				if s.burst > 0 then
 					-- The strokes of a drop: full ones, on the beat.
 					s.burst = s.burst - 1
@@ -1330,11 +1333,13 @@ do
 	-- Finds drops in the raw energy. A drop makes the jelly bloom.
 	local function detect_drop(energy)
 		if energy < SILENCE then
-			s.heard = 0
 			s.quiet = s.quiet + TICK
 		else
+			-- A shorter silence is a break, and the music coming back after
+			-- it can be a drop.
 			if s.quiet >= NEW_TRACK then
 				forget_tempo()
+				s.heard = 0
 			end
 			s.quiet = 0
 			if s.heard == 0 then
@@ -2198,6 +2203,7 @@ function p:render(bands, frame, rows, cols)
 	end
 	if state == "stopped" then
 		s.playing, last_at = false, nil
+		s.quiet = huge -- whatever plays next is another track
 	elseif state == "paused" or frame ~= last_frame then
 		-- cliamp also renders between its ticks, on a key press for
 		-- example. The bands are only new when the frame number is. A pause
