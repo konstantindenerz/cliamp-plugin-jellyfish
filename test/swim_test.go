@@ -218,6 +218,78 @@ func TestRestsInSilence(t *testing.T) {
 	}
 }
 
+// A drop just before the sound stops: the strokes it still owes are
+// forgotten. It used to push off once more, eight seconds into the silence.
+func TestDropEndsInSilence(t *testing.T) {
+	t.Parallel()
+	h := blind(t, nil)
+	bloom := 0.0
+	last := h.swimmer().strokeAt
+	for i, s := range run(part{12, "playing", 0.25}, part{0.3, "playing", 1}, part{15, "playing", 0}) {
+		h.tick(s.bands, 12, 60, tick)
+		bloom = max(bloom, h.numbers("__drop", 1)[0])
+		now := h.swimmer().strokeAt
+		if quiet := float64(i)*tick - 12.3; now != last && quiet > 1 {
+			t.Errorf("a stroke %.2f s into the silence", quiet)
+		}
+		last = now
+	}
+	if bloom < 0.9 {
+		t.Errorf("no drop to begin with: the bloom only reached %.2f", bloom)
+	}
+}
+
+// After a few seconds of silence the next track is read like the first one.
+// Lo-fi after techno used to swim at twice its tempo for twenty seconds,
+// until the highs of the techno had left the averages.
+func TestNewTrackAfterSilence(t *testing.T) {
+	t.Parallel()
+	h := blind(t, nil)
+	techno, lofi := readBands(t, "techno"), readBands(t, "lofi")
+	for i := range 600 {
+		h.tick(techno.bands[i%len(techno.bands)], 3, 20, tick)
+	}
+	for range 80 {
+		h.tick([10]float64{}, 3, 20, tick)
+	}
+	for i := range 200 {
+		h.tick(lofi.bands[i%len(lofi.bands)], 3, 20, tick)
+	}
+	want := fold(60/lofi.bpm, true)
+	if now := h.swimmer(); math.Abs(now.beat-want) > 0.04*want || now.confidence < 0.5 {
+		t.Errorf("ten seconds into the lo-fi: beat %.2f s, confidence %.2f; want %.2f s", now.beat, now.confidence, want)
+	}
+}
+
+// A hiccup of the terminal: no frame for 0.7 s while the music plays on.
+// The jelly is still on the beat afterwards. It used to stroke between the
+// beats for a few seconds.
+func TestKeepsTheBeatThroughAStall(t *testing.T) {
+	t.Parallel()
+	h := blind(t, nil)
+	beat := 60.0 / 128
+	sec := 0.0
+	for ; sec < 20; sec += tick {
+		h.tick(music(128, sec, 1), 12, 60, tick)
+	}
+	sec, h.clock = sec+0.7, h.clock+0.7
+	strokes := 0
+	last := h.swimmer().strokeAt
+	for end := sec + 4; sec < end; sec += tick {
+		h.tick(music(128, sec, 1), 12, 60, tick)
+		if now := h.swimmer().strokeAt; now != last {
+			last = now
+			strokes++
+			if off := math.Mod(sec, beat); off > 0.1 && off < beat-0.1 {
+				t.Errorf("a stroke %.2f s after the stall is %.2f s off the beat", sec-20.7, min(off, beat-off))
+			}
+		}
+	}
+	if strokes < 6 {
+		t.Errorf("%d strokes in the 4 s after the stall", strokes)
+	}
+}
+
 func TestRestart(t *testing.T) {
 	t.Parallel()
 	used, fresh := load(t, nil), load(t, nil)

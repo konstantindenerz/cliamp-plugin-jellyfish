@@ -937,6 +937,7 @@ do
 	local DROP_GAP = 8.0 -- s between drops
 	local DROP_WARMUP = 4.0 -- s of music before a drop counts
 	local SILENCE = 0.02
+	local NEW_TRACK = 3.0 -- s of silence after which the music counts as another track
 	local MUTE = 0.3 -- s without hits after a break, while the bands rise again
 	local DROP_RISE = 0.15
 	local DROP_FADE = 2.0
@@ -1054,6 +1055,17 @@ do
 				s.beat = fold_period(s.beat)
 			end
 		end
+	end
+
+	-- Forgets the tempo and the mood, so the next track is read like the
+	-- first one. Otherwise lo-fi after techno swims at double tempo until the
+	-- slow averages have come down, which takes twenty seconds.
+	local function forget_tempo()
+		for i = 1, FLUX_LEN do
+			s.flux[i] = 0
+		end
+		s.beat, s.confidence, s.rival, s.rival_count = 0, 0, 0, 0
+		s.avg_all = 0 -- update_calm starts over
 	end
 
 	-- How well the current beat still fits: the best score near its period,
@@ -1228,10 +1240,12 @@ do
 	-- to music without drums, and the burst of a drop.
 	local function free_strokes()
 		local since = s.time - s.hero.stroke_at
-		if s.burst > 0 and s.confidence < 0.5 and since >= BURST_GAP then
+		if s.quiet >= SILENCE_STOP then
+			s.burst = 0 -- the drop is over
+		elseif s.burst > 0 and s.confidence < 0.5 and since >= BURST_GAP then
 			s.burst = s.burst - 1
 			push_off(1)
-		elseif s.confidence < 0.5 and s.quiet < SILENCE_STOP and since >= IDLE_GAP then
+		elseif s.confidence < 0.5 and since >= IDLE_GAP then
 			push_off(IDLE_STRENGTH)
 		end
 	end
@@ -1311,6 +1325,9 @@ do
 			s.heard = 0
 			s.quiet = s.quiet + TICK
 		else
+			if s.quiet >= NEW_TRACK then
+				forget_tempo()
+			end
 			s.quiet = 0
 			if s.heard == 0 then
 				-- A track that starts out of silence is no drop.
@@ -1409,8 +1426,9 @@ do
 	end
 
 	-- The last tick of a frame gets the bands as cliamp gave them, the ticks
-	-- before it get the bands on the way there.
-	function play(bands, steps)
+	-- before it get the bands on the way there. missed is the playback no
+	-- frame was rendered for, in seconds.
+	function play(bands, steps, missed)
 		-- A NaN or an infinity would spread through the levels into every
 		-- color. NaN fails both comparisons.
 		local clean = s.clean
@@ -1419,6 +1437,15 @@ do
 			clean[i] = b > -huge and b < huge and b or 0
 		end
 		bands = clean
+		-- The music played on through the gap. The clock and the onset
+		-- history skip it too, or the beats are counted from where they were
+		-- and the jelly strokes between them for a few seconds.
+		local skipped = floor(missed / TICK + 0.5)
+		s.clock = s.clock + skipped * TICK
+		for _ = 1, min(skipped, FLUX_LEN) do
+			s.flux_head = s.flux_head % FLUX_LEN + 1
+			s.flux[s.flux_head] = 0
+		end
 		local last = s.last_bands
 		if not s.playing then
 			-- Nothing to ease from after a break.
@@ -2166,10 +2193,14 @@ function p:render(bands, frame, rows, cols)
 		-- example. The bands are only new when the frame number is. A pause
 		-- holds the frame number.
 		local dt = last_at and now - last_at or FRAME
-		local most = MAX_STEPS
+		local most, missed = MAX_STEPS, 0
 		if state == "paused" then
 			dt, most = dt > 0 and min(dt, PAUSE_GAP) or FRAME, PAUSE_STEPS
 		elseif dt <= 0 or dt > MAX_GAP then
+			-- After a pause nothing was missed: the music stood still.
+			if s.playing and dt > MAX_GAP then
+				missed = dt - FRAME
+			end
 			dt = FRAME
 			s.playing = false
 		end
@@ -2186,7 +2217,7 @@ function p:render(bands, frame, rows, cols)
 				moved = rest() or moved
 			end
 		elseif steps > 0 then
-			play(bands, steps)
+			play(bands, steps, missed)
 			moved = true
 		end
 		dirty = dirty or moved
