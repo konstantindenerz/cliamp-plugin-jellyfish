@@ -1,6 +1,12 @@
 -- Jellyfish: a jellyfish that swims to the music, drawn with Braille dots.
 -- It strokes on every beat and swims faster to faster music. Kick, snare and
 -- hi-hat each light a different part of it.
+--
+-- The way through the file: render (at the end) turns the time since the
+-- last frame into ticks of 25 ms. play runs a tick of music: it finds the
+-- drums, the tempo and the drops in the bands (Music) and moves the jellies
+-- (Swimming). rest is a tick of a pause. draw then makes the picture from
+-- the state (Drawing), in the colors of the theme (Themes and colors).
 
 local p = plugin.register({
 	name = "Jellyfish",
@@ -20,7 +26,13 @@ local BANDS = 10
 -- Simulation step in seconds. Independent of how often cliamp calls render.
 local TICK = 0.025
 
+-- Smoothing factor per tick for a rate of r per second.
+local function per_tick(r)
+	return 1 - exp(-r * TICK)
+end
+
 local SILENCE_STOP = 0.5 -- s of silence before the jelly stops swimming
+local SURE = 0.5 -- confidence from which the jelly swims by the tempo
 local FLUX_LEN = 240 -- ticks of onset history the tempo is read from (6 s)
 
 -- cliamp only strips a trailing "# comment" from quoted values, so config
@@ -356,7 +368,8 @@ do
 	local key = (p:config("theme_key") or "ctrl+t"):lower():match("^%s*(%S*)")
 	if key ~= "" and key ~= "off" then
 		local ok, err = p:bind(key, "Next theme", function()
-			-- A paused or stopped player renders every 1.5 s.
+			-- A paused or stopped player renders every 1.5 s, so one
+			-- missing frame doesn't mean the jelly is gone.
 			if os.clock() - shown_at > 3 then
 				return
 			end
@@ -509,7 +522,7 @@ end
 
 local function reset()
 	s = {
-		clock = 0, -- s of playback; stands still while paused
+		played = 0, -- s of playback; stands still while paused
 		time = 0, -- s of everything, also pauses
 		loud = 0, -- overall level, smoothed, 0..1
 		playing = false,
@@ -646,14 +659,14 @@ do
 	-- most it aims for with a stroke.
 	local LEAN, TIP = 0.8, 0.7
 	local AIM_LEAN, AIM_TIP = 0.7, 0.6
-	local K_TURN = 1 - exp(-0.9 * TICK)
+	local K_TURN = per_tick(0.9)
 	local CAM_X = 0.35 -- per second, at tempo 1
-	local K_CAM_Y = 1 - exp(-2.4 * TICK)
-	local K_PACE = 1 - exp(-0.6 * TICK)
+	local K_CAM_Y = per_tick(2.4)
+	local K_PACE = per_tick(0.6)
 	-- Faster music makes it swim harder and the water flow faster. Up to
 	-- TEMPO_FROM BPM, like lo-fi, it swims as it likes to.
 	local TEMPO_FROM, TEMPO_MAX = 70, 2.5
-	local K_TEMPO = 1 - exp(-0.5 * TICK)
+	local K_TEMPO = per_tick(0.5)
 	local NEAR, FAR = 2, -3 -- how close it comes and how far it goes
 
 	-- The water: drag per tick, a slow sinking and a current that sways
@@ -707,7 +720,7 @@ do
 		-- On a fast beat it squeezes quicker and glides less, so the next
 		-- stroke doesn't catch it half open. Without a beat it can trust,
 		-- it takes its time.
-		local beat = s.beat > 0 and s.confidence >= 0.5 and s.beat or 1.2
+		local beat = s.beat > 0 and s.confidence >= SURE and s.beat or 1.2
 		j.contract, j.relax = min(CONTRACT, 0.38 * beat), min(RELAX, 0.9 * beat)
 		-- A real jelly steers by squeezing one side harder. Here a stroke
 		-- picks the next direction every two to four seconds, and the jelly
@@ -855,7 +868,7 @@ do
 	function swim(active)
 		local hero = s.hero
 		local tempo = 1
-		if s.beat > 0 and s.confidence >= 0.5 then
+		if s.beat > 0 and s.confidence >= SURE then
 			tempo = max(1, min(TEMPO_MAX, 60 / s.beat / TEMPO_FROM))
 		end
 		s.tempo = s.tempo + (tempo - s.tempo) * K_TEMPO
@@ -879,7 +892,7 @@ do
 		local x, y = s.cam_x, s.cam_y
 		s.pace = s.pace + (hero.vy * hero.size - s.pace) * K_PACE
 		-- Faster music, faster swimming: the camera keeps up sideways.
-		s.cam_x = x + (hero.x - x) * (1 - exp(-CAM_X * s.tempo * TICK))
+		s.cam_x = x + (hero.x - x) * per_tick(CAM_X * s.tempo)
 		s.cam_y = y + (hero.y - y) * K_CAM_Y + s.pace * TICK
 		s.cam_vx, s.cam_vy = (s.cam_x - x) / TICK, (s.cam_y - y) / TICK
 	end
@@ -946,7 +959,7 @@ do
 	-- LIFT_BREAK s below LIFT_LOW of it, or a part of it is LIFT_LOUD times
 	-- as loud. A chorus after a verse, a drop after a break.
 	local LIFT_BREAK, LIFT_LOW, LIFT_BACK, LIFT_LOUD = 1.5, 0.6, 0.8, 1.25
-	local K_MID, K_LONG = 1 - exp(-0.5 * TICK), 1 - exp(-0.05 * TICK)
+	local K_MID, K_LONG = per_tick(0.5), per_tick(0.05)
 
 	-- A predicted beat fires LEAD seconds early, because the bands lag the
 	-- sound.
@@ -958,11 +971,6 @@ do
 
 	local BAND_RELAX = 0.08 -- how fast the range of a band closes in, per second
 	local BAND_SPAN = 0.12 -- its least width
-
-	-- Smoothing factor per tick for a rate of r per second.
-	local function per_tick(r)
-		return 1 - exp(-r * TICK)
-	end
 
 	local K_LOUD = per_tick(1.5)
 	local K_LEVEL_UP, K_LEVEL_DOWN = per_tick(12), per_tick(6)
@@ -1189,7 +1197,7 @@ do
 		end
 		local shift = peak_offset(phases[(part - 2) % PHASES + 1], most, phases[part % PHASES + 1])
 		local ago = (part - 0.5 + shift) / PHASES * ticks
-		s.beat_at = s.clock - ago * TICK
+		s.beat_at = s.played - ago * TICK
 	end
 
 	local function thump(strength)
@@ -1211,14 +1219,14 @@ do
 		if s.beat <= 0 then
 			return
 		end
-		local beats = (s.clock + LEAD - s.beat_at) / s.beat
+		local beats = (s.played + LEAD - s.beat_at) / s.beat
 		local phase = beats - floor(beats)
 		-- The phase wraps on a beat. It can also wrap when the tempo was
 		-- just re-read, so require most of a beat since the last one. The
 		-- phase is followed also while the beat is unsure, so the first
 		-- beat after that lands where it should.
-		if s.confidence >= 0.5 and phase < s.beat_phase and s.clock - s.predicted_at > 0.6 * s.beat then
-			s.predicted_at = s.clock
+		if s.confidence >= SURE and phase < s.beat_phase and s.played - s.predicted_at > 0.6 * s.beat then
+			s.predicted_at = s.played
 			thump(BEAT_THUMP * s.confidence)
 			s.beats = s.beats + 1
 			if s.quiet < SILENCE_STOP and s.time - s.hero.stroke_at >= LEAST_GAP then
@@ -1242,10 +1250,10 @@ do
 		local since = s.time - s.hero.stroke_at
 		if s.quiet >= SILENCE_STOP then
 			s.burst = 0 -- the drop is over
-		elseif s.burst > 0 and s.confidence < 0.5 and since >= BURST_GAP then
+		elseif s.burst > 0 and s.confidence < SURE and since >= BURST_GAP then
 			s.burst = s.burst - 1
 			push_off(1)
-		elseif s.confidence < 0.5 and since >= IDLE_GAP then
+		elseif s.confidence < SURE and since >= IDLE_GAP then
 			push_off(IDLE_STRENGTH)
 		end
 	end
@@ -1290,23 +1298,23 @@ do
 					end
 					if o == kick then
 						-- A ring of light runs down the bell.
-						s.kick_at = s.clock
+						s.kick_at = s.played
 						thump(strength)
-						if s.confidence < 0.5 and s.time - s.hero.stroke_at >= KICK_GAP then
+						if s.confidence < SURE and s.time - s.hero.stroke_at >= KICK_GAP then
 							push_off(0.6 + 0.4 * strength)
 						end
 					elseif o == snare then
 						-- Light runs down the tentacles, one half of them at
 						-- a time.
-						s.snare_at, s.snare_side = s.clock, 1 - s.snare_side
+						s.snare_at, s.snare_side = s.played, 1 - s.snare_side
 						s.snap = max(s.snap, strength)
 						-- Sometimes the highs of a snare rise a tick before
 						-- its mids. Take that hi-hat back.
-						if s.clock - s.hat_at < (HAT_WAIT + 0.5) * TICK then
+						if s.played - s.hat_at < (HAT_WAIT + 0.5) * TICK then
 							s.hat_count, s.hat_at = s.hat_count - 1, -huge
 						end
 					else
-						s.hat_count, s.hat_at, s.hat_strength = s.hat_count + 1, s.clock, strength
+						s.hat_count, s.hat_at, s.hat_strength = s.hat_count + 1, s.played, strength
 					end
 				end
 			end
@@ -1359,19 +1367,19 @@ do
 		end
 		local jump = s.energy_fast > DROP_RATIO * s.energy_slow or lift
 		jump = jump and s.energy_fast > DROP_FLOOR
-		if jump and not warm and s.clock - s.drop_at > DROP_GAP then
-			s.drop_at = s.clock
+		if jump and not warm and s.played - s.drop_at > DROP_GAP then
+			s.drop_at = s.played
 			s.hero.twirl_at = s.time
 			-- With a beat to go by, the next beats are full strokes. Without
 			-- one it pushes off right away and a few times after that.
-			if s.confidence >= 0.5 then
+			if s.confidence >= SURE then
 				s.burst = BURST + 1
 			else
 				s.burst = BURST
 				push_off(1)
 			end
 		end
-		local age = s.clock - s.drop_at
+		local age = s.played - s.drop_at
 		if age < 0 or age > DROP_LIFE then
 			s.drop = 0
 		elseif age < DROP_RISE then
@@ -1401,7 +1409,7 @@ do
 	local function step(bands)
 		s.hush, s.slow = 1, 0
 		s.loud = s.loud + (track_levels(bands) - s.loud) * K_LOUD
-		s.clock, s.time = s.clock + TICK, s.time + TICK
+		s.played, s.time = s.played + TICK, s.time + TICK
 		if not s.playing then
 			-- The bands rise out of the break. That is no drum hit.
 			s.has_prev, s.mute, s.playing = false, MUTE, true
@@ -1441,7 +1449,7 @@ do
 		-- history skip it too, or the beats are counted from where they were
 		-- and the jelly strokes between them for a few seconds.
 		local skipped = floor(missed / TICK + 0.5)
-		s.clock = s.clock + skipped * TICK
+		s.played = s.played + skipped * TICK
 		for _ = 1, min(skipped, FLUX_LEN) do
 			s.flux_head = s.flux_head % FLUX_LEN + 1
 			s.flux[s.flux_head] = 0
@@ -1819,14 +1827,14 @@ do
 
 		-- Only the big one reacts to the drums. A kick runs a ring of light
 		-- from the apex down to the rim.
-		local wave = hero and (s.clock - s.kick_at) / KICK_RUN
+		local wave = hero and (s.played - s.kick_at) / KICK_RUN
 		wave = wave and wave >= 0 and wave <= 1.1 and wave
 		-- Right after it the whole bell is brighter, and so is a loud part
 		-- of the track. A quiet part keeps the light it has.
 		local pump = 0
 		if hero then
 			pump = floor(EDGE_PUMP * thump + 0.5) + max(0, floor(s.swell + 0.5))
-			pump = pump + (s.clock - s.kick_at < KICK_FLASH and 3 or 0)
+			pump = pump + (s.played - s.kick_at < KICK_FLASH and 3 or 0)
 		end
 		-- In a bloom the lines light up, so they stand out from the green
 		-- glow behind them.
@@ -1880,7 +1888,7 @@ do
 
 		-- Tentacles and arms behind the bell are drawn before it, but colors
 		-- go by level anyway, so the order only matters for ties.
-		local snare = hero and snap > 0.1 and (s.clock - s.snare_at) / SNARE_RUN
+		local snare = hero and snap > 0.1 and (s.played - s.snare_at) / SNARE_RUN
 		snare = snare and snare >= 0 and snare <= 1.1 and snare
 		for i, r in ipairs(j.tentacles) do
 			if not r.fresh then
@@ -1889,7 +1897,7 @@ do
 			end
 		end
 		-- A snare also lights the arms and the core for a moment.
-		local lift = hero and s.clock - s.snare_at < SNARE_FLASH and 1 or 0
+		local lift = hero and s.played - s.snare_at < SNARE_FLASH and 1 or 0
 		for _, r in ipairs(j.arms) do
 			if not r.fresh then
 				draw_arm(j, r, k, hero and ARM or SMALL, dim - lift)
@@ -1960,7 +1968,7 @@ do
 			return
 		end
 		local highs = (s.level[8] + s.level[9] + s.level[10]) / 3
-		local flash = s.clock - s.hat_at < FLASH and s.hat_strength or 0
+		local flash = s.played - s.hat_at < FLASH and s.hat_strength or 0
 		local share = 0.3 + 0.4 * highs
 		local turn = floor(s.time * 7) + s.hat_count * 13
 		for g = 1, GLITTER[lod] do
@@ -2008,7 +2016,7 @@ do
 		local n = floor(min(MAX_SNOW, cols * rows / 10) * SNOW_SHARE[lod])
 		local pad = 4
 		local tw, th = w + 2 * pad, h + 2 * pad
-		local flash = s.clock - s.hat_at < FLASH and 1 or 0
+		local flash = s.played - s.hat_at < FLASH and 1 or 0
 		for i = 1, n do
 			local d = snow_d[i]
 			local k = unit * d
@@ -2139,8 +2147,10 @@ end
 local FRAME = 0.05 -- assumed time between two frames when the clock is no help
 local MAX_GAP = 0.25 -- a longer wait than this is a break, not a slow frame
 local MAX_STEPS = 8 -- a slow frame is made up for, up to 200 ms
--- In a pause cliamp renders every 200 ms, later every 1.5 s. The jelly
--- slows down to a stop in that time, at most this far per frame.
+-- In a pause cliamp renders every 50 ms while its bands fall, then every
+-- 1.5 s, or every 200 ms while something else is going on, like a status
+-- message. The jelly slows down to a stop in that time, at most this far
+-- per frame.
 local PAUSE_GAP, PAUSE_STEPS = 0.25, 10
 local DRAW_GAP = 0.04 -- s between two draws
 
