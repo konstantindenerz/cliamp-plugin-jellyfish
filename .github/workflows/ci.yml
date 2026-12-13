@@ -14,30 +14,17 @@ concurrency:
 
 jobs:
   test:
-    # The frame hashes of TestFrames are recorded on arm64, so only the arm
-    # runner checks them.
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [ubuntu-24.04, ubuntu-24.04-arm]
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 25
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: test/go.mod
-          cache-dependency-path: test/go.sum
       - name: Lint
         run: |
-          sudo apt-get update
-          sudo apt-get install -y lua-check
-          luacheck jellyfish.lua
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
       - name: Test
-        working-directory: test
-        run: go test -timeout 20m ./...
-      - name: Probe
-        working-directory: test/probe
-        run: go vet ./...
+        run: cargo test --locked
+      - name: Build
+        run: cargo build --locked --lib --release --target wasm32-unknown-unknown

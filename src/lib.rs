@@ -13,6 +13,8 @@ mod music;
 mod state;
 mod swim;
 mod tempo;
+#[cfg(test)]
+mod tests;
 mod theme;
 
 use cliamp_plugin::{Frame, Reply, Value, call, json, plugin};

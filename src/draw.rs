@@ -50,7 +50,7 @@ const FLASH: f64 = 0.15; // s a hi-hat lights the glitter
 const STREAK: f64 = 0.08; // s of motion the snow is smeared over
 
 // Braille bit of each dot in a cell, row by row.
-const DOT: [u8; 8] = [1, 8, 2, 16, 4, 32, 64, 128];
+pub const DOT: [u8; 8] = [1, 8, 2, 16, 4, 32, 64, 128];
 
 // An empty cell.
 const EMPTY: &str = "\u{2800}";
