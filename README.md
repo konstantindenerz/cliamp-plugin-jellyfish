@@ -17,7 +17,7 @@ The tentacles and the four oral arms are chains of nodes that hang in the water,
 
 ## Requirements
 
-- cliamp v2.5.0 or newer, which hands plugins the audio as it plays. With an older one the plugin gets the audio in steps and ahead of the sound: the reactions come early, and on fast music it can read the beat wrong, so the jelly strokes off the beat.
+- cliamp 3 or newer, which runs plugins as WebAssembly. Until it is released, build cliamp from `main`, or use the [Lua version](#cliamp-2) on cliamp 2.
 - A terminal font with the Braille block (U+2800 to U+28FF).
 - A terminal with 24-bit color for the shades and the glow. The `terminal` theme gets by with the palette colors.
 
@@ -29,11 +29,21 @@ cliamp plugins install konstantindenerz/cliamp-plugin-jellyfish
 
 Start cliamp and press `v` until you get to `Jellyfish`, or pick it with `Ctrl+V`. `V` toggles full screen. To start with it, set `visualizer = "Jellyfish"` in `config.toml`.
 
-To uninstall:
+The command installs `jellyfish.wasm` from this repository, so you don't need Rust. To uninstall:
 
 ```sh
 cliamp plugins remove jellyfish
 ```
+
+### cliamp 2
+
+cliamp 2 runs Lua plugins, and there the same command installs `jellyfish.lua`. That is version 0.1.0 of the plugin. It stays in the repository for as long as cliamp 2 is around, but it gets no new features. It needs cliamp v2.5.0 or newer, which hands plugins the audio as it plays. With an older one the reactions come early, and on fast music the jelly strokes off the beat. The tag gets you the same file even once it is gone from the repository:
+
+```sh
+cliamp plugins install konstantindenerz/cliamp-plugin-jellyfish@v0.1.0
+```
+
+cliamp 3 ignores the Lua file. After the update, run the install command again. Your settings and the theme you picked carry over, and you can delete `~/.config/cliamp/plugins/jellyfish.lua`.
 
 ## Themes
 
@@ -59,13 +69,13 @@ theme = "moon"
 
 Spelling is flexible: `Tokyo Night`, `tokyo_night` and `tokyonight` all work, as do `catppuccin-mocha` and `gruvbox-dark`. An unknown name gives you the default theme and a warning in `~/.config/cliamp/plugins.log`. Between the key and the config, whichever you changed last wins.
 
-From a shell, `cliamp plugins call Jellyfish theme moon` switches the theme in the running player. Without a name it lists the themes.
+From a shell, `cliamp plugins call jellyfish theme moon` switches the theme in the running player. Without a name it lists the themes.
 
 The key needs the `keymap` permission, which `cliamp plugins install` and `cliamp plugins trust` show you. It is the only permission the plugin asks for.
 
 ## Configuration
 
-Nothing is required. These are the optional keys with their defaults:
+Nothing is required. `cliamp setup jellyfish` has a form for the theme, its key, the pulse and the number of tentacles and small jellies. These are the optional keys of `config.toml` with their defaults:
 
 ```toml
 [plugins.jellyfish]
@@ -103,46 +113,50 @@ The `#` of a color may be left out. A color can also be a palette index (0-255) 
 
 - The beat detection is the one of [Hack the Gibson](https://github.com/konstantindenerz/cliamp-plugin-hack-the-gibson). The tempo comes from how the whole spectrum rises and falls, and it is folded into 85 to 170 BPM, or 55 to 110 BPM for calm music (next to nothing above 6 kHz, like lo-fi). So drum and bass at 174 BPM swims like 87 BPM.
 - Until the tempo is found it strokes on kicks, and to music without drums it strokes slowly on its own. In silence it stops and sinks.
-- cliamp gives a plugin 50 ms per frame. A full-screen frame takes about 14 ms at 140x40 and 21 ms at 300x90 on an Apple M4 Max (`go test -bench FullScreen`). If frames get slow, the plugin draws less detail to keep up.
+- cliamp gives a plugin 50 ms per frame. A full-screen frame takes about 0.2 ms at 140x40 and 0.3 ms at 300x90 on an Apple M4 Max (`cargo test --release full_screen -- --ignored --nocapture`, run natively). If frames get slow anyway, the plugin draws less detail to keep up.
 - A low panel zooms in on the bell, a tall one shows the whole jelly. It looks best in full screen.
 - When playback is paused the water holds its breath: within a second everything slows down to a stop, and the picture stands still until you play on. cliamp redraws a paused plugin only every 1.5 s, so anything that kept moving would jump. When playback is stopped the picture stands still right away.
 
 ## Development
 
-```sh
-cp jellyfish.lua ~/.config/cliamp/plugins/
-cliamp plugins trust jellyfish
-```
-
-cliamp loads plugins on startup and wants the trust step again after every edit. Errors end up in `~/.config/cliamp/plugins.log`.
-
-The tests run the plugin in gopher-lua, the Lua VM cliamp uses, against a fake of the cliamp API:
+The plugin is a Rust crate that compiles to WebAssembly. Besides Rust you need the CLI of cliamp 3, which puts `plugin.json` and `setup.json` into the `.wasm` file:
 
 ```sh
-cd test && go test ./...
+make check    # tests, then build jellyfish.wasm and run it in the diagnostic host of cliamp
+make install
 ```
 
-`test/testdata/bands` contains what cliamp's spectrum analysis makes of synthetic drum tracks, recorded with `test/probe`. The tests check that the plugin finds the drums and the tempo in them, and that it strokes on the beat of each of them.
+rustup installs the toolchain and the WebAssembly target that `rust-toolchain.toml` names.
 
-The probe also runs your own music through cliamp's analysis and prints what the jelly makes of it: tempo, drums, drops, strokes per minute and how fast it swims. It is a module of its own because it builds against cliamp itself, see `test/probe/go.mod`.
+`jellyfish.wasm` in the repository root is the file `cliamp plugins install` downloads, so it is committed with every release. cliamp wants a new approval for every new build. `sdk/` is the Rust SDK that `cliamp plugins new` generates. Errors end up in `~/.config/cliamp/plugins.log`.
+
+The tests run the plugin natively against a fake of the cliamp host:
 
 ```sh
-mkdir /tmp/pcm
-ffmpeg -i song.mp3 -ac 1 -ar 44100 -f f32le /tmp/pcm/song.f32
-cd test/probe && go run . -pcm /tmp/pcm ../../jellyfish.lua
+cargo test
 ```
 
-After a change that is supposed to alter the picture, `go test -run TestFrames -update` re-records the frame hashes in `test/testdata/frames_arm64.txt`. That test only runs on arm64: floating point results differ in the last bit between architectures, which can move a dot into the next cell, so CI runs on both and checks the hashes on arm64.
+`tests/data/bands` contains what cliamp's spectrum analysis makes of synthetic drum tracks: the bands for each tick and the times of the drum hits. The tests check that the plugin finds the drums and the tempo in them, and that it strokes on the beat of each of them. `probe` recorded them. It mixes the tracks and runs them through cliamp's analysis. It needs a checkout of cliamp next to this repo (see its `go.mod`):
+
+```sh
+cd probe
+go run . ../tests/data/bands    # re-record the bands
+go run . -pcm music bands       # your own music: music/*.f32, mono, 44.1 kHz
+```
+
+`ffmpeg -i song.mp3 -ac 1 -ar 44100 -f f32le music/song.f32` makes such a file. `cargo test report -- --ignored --nocapture` prints what the jelly makes of each track: tempo, drums, drops, strokes per minute and how fast it swims. `BANDS=probe/bands` points it at your own.
+
+After a change that is supposed to alter the picture, `UPDATE=1 cargo test frames` re-records the frame hashes in `tests/data/frames.txt`. The plugin takes sine, exponential and the like from the `libm` crate instead of the system, so the hashes are the same on every CPU and in the Wasm build.
 
 To look at the picture without cliamp:
 
 ```sh
-go test -run TestShots -shots=/tmp/shots          # a few frames as PNGs
-go test -run TestGallery -themes=../assets/themes # the theme screenshots
-go test -run TestRecord -record=/tmp/frames.json  # every frame of a few tracks
+SHOTS=/tmp/shots cargo test shots -- --ignored              # a few frames as PNGs
+THEMES=assets/themes cargo test gallery -- --ignored        # the theme screenshots
+RECORD=/tmp/frames.json cargo test record -- --ignored      # every frame of a few tracks
 ```
 
-`-bands` and `-cuts` add parts of your own music to the recording, from the band files the probe writes with `-bands`: `-bands=/tmp/bands -cuts=song@60-84` records seconds 60 to 84 of `song.txt`.
+`BANDS` and `CUTS` add parts of your own music to the recording, from the band files of the probe: `BANDS=probe/bands CUTS=song@60-84` records seconds 60 to 84 of `song.txt`.
 
 ## License
 
