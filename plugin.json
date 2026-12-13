@@ -7,5 +7,12 @@
   "permissions": ["keymap"],
   "visualizer": true,
   "events": ["app.start", "playback.state"],
-  "commands": ["theme"]
+  "commands": ["theme"],
+  "fields": [
+    {"key": "theme", "label": "Theme"},
+    {"key": "theme_key", "label": "Theme key"},
+    {"key": "pulse", "label": "Pulse on the beat"},
+    {"key": "tentacles", "label": "Tentacles"},
+    {"key": "company", "label": "Small jellies"}
+  ]
 }

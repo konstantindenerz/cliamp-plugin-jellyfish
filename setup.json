@@ -1,0 +1,31 @@
+{
+  "intro": "A jellyfish that swims to the beat. All settings are optional.",
+  "fields": {
+    "theme": {
+      "default": "abyss",
+      "choices": ["abyss", "moon", "tokyo-night", "catppuccin", "gruvbox", "kode", "terminal"],
+      "help": "terminal uses the colors of your terminal palette, without shades and glow."
+    },
+    "theme_key": {
+      "default": "ctrl+t",
+      "help": "ctrl+t, alt+g and so on. off for none."
+    },
+    "pulse": {
+      "default": "1",
+      "help": "How much it lights up on the beat. 0 is off, 2 is double. 0 to 2."
+    },
+    "tentacles": {
+      "default": "16",
+      "min": 6,
+      "max": 24,
+      "help": "Tentacles of the big jelly. 6 to 24."
+    },
+    "company": {
+      "default": "2",
+      "min": 0,
+      "max": 3,
+      "help": "Small jellies in the background. 0 to 3."
+    }
+  },
+  "next": "Press v in the player until you get to Jellyfish."
+}
