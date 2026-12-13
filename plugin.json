@@ -4,5 +4,8 @@
   "name": "Jellyfish",
   "version": "1.0.0",
   "description": "A jellyfish that swims to the beat",
-  "visualizer": true
+  "permissions": ["keymap"],
+  "visualizer": true,
+  "events": ["app.start", "playback.state"],
+  "commands": ["theme"]
 }
