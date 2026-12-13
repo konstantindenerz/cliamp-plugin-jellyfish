@@ -1,0 +1,8 @@
+{
+  "abi": 1,
+  "id": "jellyfish",
+  "name": "Jellyfish",
+  "version": "1.0.0",
+  "description": "A jellyfish that swims to the beat",
+  "visualizer": true
+}
