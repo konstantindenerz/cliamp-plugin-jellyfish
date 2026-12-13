@@ -7,6 +7,10 @@
 //! tempo and the drops in the bands (music.rs, tempo.rs) and moves the
 //! jellies (swim.rs). rest is a tick of a pause. draw then makes the picture
 //! from the state (draw.rs), in the colors of the theme (theme.rs).
+mod music;
+mod state;
+mod swim;
+mod tempo;
 mod theme;
 
 use cliamp_plugin::{Frame, Reply, Value, plugin};
