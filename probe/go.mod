@@ -1,12 +1,8 @@
-module github.com/konstantindenerz/cliamp-plugin-jellyfish/test/probe
+module github.com/konstantindenerz/cliamp-plugin-jellyfish/probe
 
-go 1.26.11
+go 1.26.12
 
-require (
-	// v2.5.0. cliamp tags v2 without a /v2 module path, so Go names it by commit.
-	github.com/bjarneo/cliamp v1.63.3-0.20261201173620-5450090541b0
-	github.com/yuin/gopher-lua v1.1.2
-)
+require github.com/bjarneo/cliamp v0.0.0
 
 require (
 	charm.land/lipgloss/v2 v2.0.6 // indirect
@@ -26,3 +22,7 @@ require (
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect
 )
+
+// The probe runs the spectrum analysis of cliamp itself. Point this at a
+// checkout of bjarneo/cliamp main.
+replace github.com/bjarneo/cliamp => ../../cliamp
