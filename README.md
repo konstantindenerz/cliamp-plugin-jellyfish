@@ -21,7 +21,7 @@ The tentacles and the four oral arms are chains of nodes that hang in the water,
 
 ## Requirements
 
-- cliamp 3 or newer, which runs plugins as WebAssembly. Until it is released, build cliamp from `main`, or use the [Lua version](#cliamp-2) on cliamp 2.
+- cliamp 3 or newer, which runs plugins as WebAssembly.
 - A terminal font with the Braille block (U+2800 to U+28FF).
 - A terminal with 24-bit color for the shades and the glow. The `terminal` theme gets by with the palette colors.
 
